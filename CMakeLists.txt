@@ -10,8 +10,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(PS3RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../mlb 15 recomp/ps3recomp" CACHE PATH
-    "Path to the ps3recomp fork used by MLB 15 Recomp")
+set(PS3RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ps3recomp" CACHE PATH
+    "Path to the shared ps3recomp fork")
 set(RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/recompiled" CACHE PATH
     "Directory containing the translated MLB 16 01.00 PPU code")
 set(SPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/spu" CACHE PATH
@@ -48,7 +48,10 @@ if(MLB16_FAST_SPU)
 endif()
 
 add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ps3recomp_sdk" EXCLUDE_FROM_ALL)
-include(cmake/WwsDispatch.cmake)
+# Both MLB ports register the fixed-buffer WWS policy as image 1.
+target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_WWS_FIXED_POLICY_IMAGE=1)
+set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c" APPEND
+    PROPERTY COMPILE_DEFINITIONS PS3RECOMP_WWS_FIXED_POLICY_IMAGE=1)
 
 add_executable(MLB16Recomp
     main.cpp
