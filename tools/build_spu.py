@@ -55,7 +55,7 @@ def write_job_signatures(jobs: Path, first_image_id: int, elf_path: Path):
 def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sdk", type=Path, default=root.parent / "mlb 15 recomp" / "ps3recomp")
+    parser.add_argument("--sdk", type=Path, default=root / "ps3recomp")
     parser.add_argument("--elf", type=Path, default=root / "EBOOT.elf")
     args = parser.parse_args()
 

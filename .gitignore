@@ -1,14 +1,25 @@
-/analysis/
+# Local analysis notes and extracted SPU images
 /ANALISE.md
-/build*/
+/analysis/spu_programs/
+
+# Build and recompilation output
+/build/
+/build_*/
+/build-*/
+/dist/
 /generated/
 /recompiled/
 /spu/
+/spu_images/
+
+# Local game files and runtime data
 /vfs/
 /userdata/
-/gamedata/
+/gamedata/decrypted/
 /input/
-/ps3recomp/
+/mlb16_config.ini
+
+# Caches, logs, and local binaries
 __pycache__/
 *.pyc
 *.log
@@ -25,5 +36,3 @@ __pycache__/
 *.exe
 *.obj
 *.pdb
-*.wav
-*.ini

@@ -24,7 +24,7 @@ foreach(required IN ITEMS "${PS3RECOMP_DIR}/CMakeLists.txt" "${RECOMP_DIR}/ppu_r
         "${SPU_DIR}/sources.cmake" "${SPU_DIR}/wws/register.c"
         "${SPU_DIR}/jobs/jobmods_register.c" "${SPU_DIR}/jobs/jobmods_signatures.c" "${HLE_NID_TABLE}")
     if(NOT EXISTS "${required}")
-        message(FATAL_ERROR "Missing build input: ${required}. See the build notes in ANALISE.md.")
+        message(FATAL_ERROR "Missing build input: ${required}. See the Building section in README.md.")
     endif()
 endforeach()
 
