@@ -51,6 +51,18 @@ For an encrypted ISO, place a local `.dkey` containing the 32 hexadecimal digits
 
 The default AVX2/FMA build enables the native Edge HLE geometry path from MLB 15. Pass `--edge-hle off` to disable it. Jobs that fall back to SPU execution can use the recompiled entries at `0x0A8A0` and `0x108EC` in the geometry module. Set `EDGE_HLE_STATS=1` for periodic job counts.
 
+## Profiling
+
+Run the profiler and reproduce the slowdown in a game. The default trace covers roughly minutes two through six after launch, allowing time to enter a match. Adjust `-StartSecond` and `-Seconds` to cover the scene. Close the game normally after the capture.
+
+```powershell
+.\tools\profile.ps1 -Game 'C:\Games\MLB The Show 16 (USA).iso' -StartSecond 120 -Seconds 240
+```
+
+Each capture under `build/profiling` includes the D3D12/RSX/SPU counters in `stderr.log`, the PPU/SPU/RSX trace in `timeline.txt`, the guest frame intervals in `frames.csv`, Windows process and GPU engine counters in `host.csv`, and `summary.txt`. Guest flip timings measure frame requests by the game. Windows GPU engine utilization is sampled for the game process. Use separate captures with the same teams, stadium and camera when testing settings. The profiler accepts the same data directory as the normal runner via `-Data`.
+
+Use `-EdgeHle on` and `-EdgeHle off` to compare Edge geometry performance. These runs include Edge HLE job counts when the native path is active.
+
 ## Credits and license
 
 Thanks to the contributors to [ps3recomp](https://github.com/sp00nznet/ps3recomp) and [MLB 15 Recomp](https://github.com/kelvin-quida/mlb-15-recomp). See [LICENSE](LICENSE) for this project's BSD 3-Clause license.
