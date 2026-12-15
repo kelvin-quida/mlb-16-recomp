@@ -1,16 +1,75 @@
 """Generate the SPU registrations for the MLB 16 01.00 disc executable."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 WWS_ADDRESS = 0x01057600
 WWS_SIZE = 12032
 WWS_ENTRY = 0x0A00
 WWS_FINGERPRINT = 0x75BFE68AE96D7577
+EDGE_MODULE_ADDRESS = 0x01151100
+EDGE_MODULE_SIZE = 67648
+EDGE_MODULE_SHA256 = "0ddc0ba379a28dadea8e8ff52a0723e696e62df3a4614a50f1dbaaba2fa0a4c2"
+EDGE_MODULE = "jobmod_8985f4aa5d54_eF5B8"
+EDGE_EXTRA_ENTRIES = (0x0A8A0, 0x108EC)
+
+
+def lift_edge_entries(jobs: Path, module: bytes):
+    import lift_jobmods
+
+    manifest_path = jobs / "jobmods_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    job = next(job for job in manifest if job["name"] == EDGE_MODULE)
+    # These indirect entry points belong to this hash-verified module only.
+    # Keep its verified code region and image registration from the SDK pass.
+    with tempfile.TemporaryDirectory(prefix="mlb16-edge-") as directory:
+        output = Path(directory)
+        original_entries = lift_jobmods.EXTRA_FUNCS
+        extra_entries = [hex(pc) for pc in EDGE_EXTRA_ENTRIES]
+        lift_jobmods.EXTRA_FUNCS = original_entries + extra_entries
+        try:
+            lifted = lift_jobmods.lift_module(
+                module, EDGE_MODULE, output, str(output / "edge.elf"), True,
+                code_end=job["code_end"], base=job["base"],
+            )
+        finally:
+            lift_jobmods.EXTRA_FUNCS = original_entries
+        if not lifted or lifted["unsupported"]:
+            raise ValueError("Could not lift the extra Edge geometry entries")
+
+        source = (output / EDGE_MODULE / "spu_recomp.c").read_text(encoding="utf-8")
+        for pc in EDGE_EXTRA_ENTRIES:
+            registration = f"{{ 0x{pc:08X}u, {EDGE_MODULE}_spu_func_{pc:08X},"
+            if registration not in source:
+                raise ValueError(f"Edge geometry entry {pc:#x} did not register")
+        for name in ("spu_recomp.c", "spu_recomp.h"):
+            (jobs / EDGE_MODULE / name).write_bytes((output / EDGE_MODULE / name).read_bytes())
+
+    job["funcs"] = lifted["funcs"]
+    job["unsupported"] = lifted["unsupported"]
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+def install_edge_hook(jobs: Path):
+    source = jobs / EDGE_MODULE / "spu_recomp.c"
+    code = source.read_text(encoding="utf-8")
+    entry = f"void {EDGE_MODULE}_spu_func_00010700(spu_context* ctx) {{\n"
+    hook = (
+        "#ifdef MLB16_EDGE_HLE\n"
+        "        extern int edge_hle_runtime_try_vm(spu_context* ctx);\n"
+        "        if (edge_hle_runtime_try_vm(ctx)) { SPU_RET(ctx); }\n"
+        "#endif\n"
+    )
+    if code.count(entry) != 1:
+        raise ValueError(f"Expected one Edge geometry entry in {source}")
+    if entry + hook not in code:
+        source.write_text(code.replace(entry, entry + hook, 1), encoding="utf-8")
 
 
 def write_job_signatures(jobs: Path, first_image_id: int, elf_path: Path):
@@ -73,6 +132,10 @@ def main():
     policy = read_vaddr(elf, WWS_ADDRESS, WWS_SIZE)
     if policy is None or fnv1a64(policy) != WWS_FINGERPRINT:
         parser.error("the ELF does not contain the expected MLB 16 01.00 WWS policy")
+    # The MLB 15 bridge depends on the VM layout and its fixed LS callbacks.
+    edge_module = read_vaddr(elf, EDGE_MODULE_ADDRESS, EDGE_MODULE_SIZE)
+    if edge_module is None or hashlib.sha256(edge_module).hexdigest() != EDGE_MODULE_SHA256:
+        parser.error("the ELF does not contain the verified Edge geometry module")
 
     policy_input = root / "generated" / "wws"
     policy_input.mkdir(parents=True, exist_ok=True)
@@ -102,6 +165,8 @@ def main():
         check=True,
     )
     write_job_signatures(spu / "jobs", JOBMOD_IMAGE_BASE, elf_path)
+    lift_edge_entries(spu / "jobs", edge_module)
+    install_edge_hook(spu / "jobs")
 
 
 if __name__ == "__main__":

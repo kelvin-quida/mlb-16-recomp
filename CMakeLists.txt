@@ -45,6 +45,18 @@ set_source_files_properties(${SPU_GENERATED_SOURCES} PROPERTIES
 if(MLB16_FAST_SPU)
     set_property(SOURCE ${SPU_GENERATED_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS SPU_FAST_FP)
     set_property(SOURCE ${SPU_GENERATED_SOURCES} APPEND PROPERTY COMPILE_OPTIONS /clang:-mavx2 /clang:-mfma)
+
+    set(EDGE_JOB_SOURCE "${SPU_DIR}/jobs/jobmod_8985f4aa5d54_eF5B8/spu_recomp.c")
+    if(NOT EXISTS "${EDGE_JOB_SOURCE}")
+        message(FATAL_ERROR "Missing Edge geometry job. Regenerate SPU code with tools/build_spu.py.")
+    endif()
+    file(STRINGS "${EDGE_JOB_SOURCE}" EDGE_JOB_HOOK REGEX "^#ifdef MLB16_EDGE_HLE$" LIMIT_COUNT 1)
+    if(NOT EDGE_JOB_HOOK)
+        message(FATAL_ERROR "Missing Edge geometry hook. Regenerate SPU code with tools/build_spu.py.")
+    endif()
+    set_property(SOURCE "${EDGE_JOB_SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS MLB16_EDGE_HLE)
+    set(EDGE_HLE_SOURCES src/spu/edge_hle.cpp src/spu/edge_hle_runtime.cpp)
+    set_source_files_properties(${EDGE_HLE_SOURCES} PROPERTIES COMPILE_OPTIONS "/O2;/clang:-mavx2;/clang:-mfma")
 endif()
 
 add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ps3recomp_sdk" EXCLUDE_FROM_ALL)
@@ -63,6 +75,7 @@ add_executable(MLB16Recomp
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp"
     "${HLE_NID_TABLE}"
+    ${EDGE_HLE_SOURCES}
     ${PPU_SOURCES}
     ${SPU_GENERATED_SOURCES})
 

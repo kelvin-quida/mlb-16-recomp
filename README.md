@@ -49,6 +49,8 @@ For an encrypted ISO, place a local `.dkey` containing the 32 hexadecimal digits
 .\build\MLB16Recomp.exe --eboot .\EBOOT.elf --game 'C:\Games\MLB The Show 16 (USA).iso' --data .\userdata --windowed
 ```
 
+The default AVX2/FMA build enables the native Edge HLE geometry path from MLB 15. Pass `--edge-hle off` to disable it. Jobs that fall back to SPU execution can use the recompiled entries at `0x0A8A0` and `0x108EC` in the geometry module. Set `EDGE_HLE_STATS=1` for periodic job counts.
+
 ## Credits and license
 
 Thanks to the contributors to [ps3recomp](https://github.com/sp00nznet/ps3recomp) and [MLB 15 Recomp](https://github.com/kelvin-quida/mlb-15-recomp). See [LICENSE](LICENSE) for this project's BSD 3-Clause license.
