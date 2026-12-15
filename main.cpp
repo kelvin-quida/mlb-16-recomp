@@ -1185,20 +1185,28 @@ int main(int argc, char** argv)
 #ifdef _WIN32
     resolve_game_files_win32(eboot_arg, has_cli_eboot, headless_launcher);
 #endif
+    {
+        const char* iso_env = getenv("PS3_ISO_PATH");
+        if (iso_env && *iso_env && ps3_iso_init(NULL, NULL) != 0) {
+            fprintf(stderr, "ERROR: Failed to open PS3 ISO: %s\n", iso_env);
+#ifdef _WIN32
+            if (!headless_launcher) {
+                MessageBoxA(NULL,
+                    "The selected PS3 ISO could not be mounted.\n\n"
+                    "For an encrypted ISO, place its .dkey beside the ISO "
+                    "with the same base name.",
+                    "MLB 16 Recomp - ISO error", MB_OK | MB_ICONERROR);
+            }
+#endif
+            return 3;
+        }
+    }
     g_rsx_ready_evt = CreateEventA(NULL, TRUE, FALSE, NULL);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
     if (WaitForSingleObject(g_rsx_ready_evt, 5000) == WAIT_TIMEOUT) {
         fprintf(stderr, "[rsx] WARNING: rsx_backend_init timed out after 5s!\n");
         fflush(stderr);
     }
-    {
-        const char* iso_env = getenv("PS3_ISO_PATH");
-        if (iso_env && *iso_env && ps3_iso_init(NULL, NULL) != 0 && headless_launcher) {
-            fprintf(stderr, "ERROR: Failed to open PS3 ISO: %s\n", iso_env);
-            return 3;
-        }
-    }
-
     /* Build extensions (port_extension.h): null unless one is registered. */
     if (auto prepare = port_extension()->prepare) prepare(eboot_arg);
 
