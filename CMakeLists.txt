@@ -1,0 +1,76 @@
+cmake_minimum_required(VERSION 3.20)
+project(MLB16Recomp LANGUAGES C CXX)
+
+if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
+    message(FATAL_ERROR "Build with Windows clang-cl for the D3D12 and SPU runtime.")
+endif()
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(PS3RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../mlb 15 recomp/ps3recomp" CACHE PATH
+    "Path to the ps3recomp fork used by MLB 15 Recomp")
+set(RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/recompiled" CACHE PATH
+    "Directory containing the translated MLB 16 01.00 PPU code")
+set(SPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/spu" CACHE PATH
+    "Directory containing the translated MLB 16 01.00 SPU code")
+set(HLE_NID_TABLE "${CMAKE_CURRENT_SOURCE_DIR}/generated/ppu_hle_nids.cpp" CACHE FILEPATH
+    "Registration unit produced by gen_hle_nids.py --all")
+option(MLB16_FAST_SPU "Use the MLB 15 SPU fast floating-point path (requires AVX2 and FMA)" ON)
+
+foreach(required IN ITEMS "${PS3RECOMP_DIR}/CMakeLists.txt" "${RECOMP_DIR}/ppu_recomp.h"
+        "${SPU_DIR}/sources.cmake" "${SPU_DIR}/wws/register.c"
+        "${SPU_DIR}/jobs/jobmods_register.c" "${SPU_DIR}/jobs/jobmods_signatures.c" "${HLE_NID_TABLE}")
+    if(NOT EXISTS "${required}")
+        message(FATAL_ERROR "Missing build input: ${required}. See the build notes in ANALISE.md.")
+    endif()
+endforeach()
+
+file(GLOB PPU_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/*.c" "${RECOMP_DIR}/*.cpp")
+include("${SPU_DIR}/sources.cmake")
+file(GLOB SPU_JOB_SOURCES CONFIGURE_DEPENDS "${SPU_DIR}/jobs/jobmod_*/spu_recomp.c")
+list(APPEND SPU_GENERATED_SOURCES
+    ${SPU_JOB_SOURCES}
+    "${SPU_DIR}/wws/wws_policy/spu_recomp.c"
+    "${SPU_DIR}/wws/register.c"
+    "${SPU_DIR}/jobs/jobmods_register.c"
+    "${SPU_DIR}/jobs/jobmods_signatures.c"
+    "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
+set_source_files_properties(${PPU_SOURCES} PROPERTIES COMPILE_OPTIONS "/w;/bigobj")
+set_source_files_properties(${SPU_GENERATED_SOURCES} PROPERTIES
+    COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT
+    COMPILE_OPTIONS "/O2")
+if(MLB16_FAST_SPU)
+    set_property(SOURCE ${SPU_GENERATED_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS SPU_FAST_FP)
+    set_property(SOURCE ${SPU_GENERATED_SOURCES} APPEND PROPERTY COMPILE_OPTIONS /clang:-mavx2 /clang:-mfma)
+endif()
+
+add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ps3recomp_sdk" EXCLUDE_FROM_ALL)
+include(cmake/WwsDispatch.cmake)
+
+add_executable(MLB16Recomp
+    main.cpp
+    iso_vfs.c
+    stubs.cpp
+    port_extension.cpp
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp"
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp"
+    "${HLE_NID_TABLE}"
+    ${PPU_SOURCES}
+    ${SPU_GENERATED_SOURCES})
+
+target_include_directories(MLB16Recomp PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${RECOMP_DIR}"
+    "${PS3RECOMP_DIR}/runtime/ppu"
+    "${PS3RECOMP_DIR}/runtime/spu"
+    "${PS3RECOMP_DIR}/runtime/memory"
+    "${PS3RECOMP_DIR}/runtime/syscalls"
+    "${PS3RECOMP_DIR}/runtime/platform"
+    "${PS3RECOMP_DIR}/libs/video")
+target_compile_options(MLB16Recomp PRIVATE /clang:-fwrapv /clang:-fno-strict-aliasing)
+target_link_libraries(MLB16Recomp PRIVATE ps3recomp_runtime bcrypt comdlg32 dbghelp gdi32 ole32 shell32 user32 winmm)
