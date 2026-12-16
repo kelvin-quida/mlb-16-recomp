@@ -1,0 +1,48 @@
+# MLB 16 Recomp 0.1.0
+
+First public experimental release of **MLB 16 Recomp** for Windows x64 — a native PC port of *MLB The Show 16* (`BCUS01089`, version `01.00`) built by translating the original PS3 game code into native Windows code instead of running a full PS3 emulator.
+
+> [!NOTE]
+> **What works today (0.1.0):** Booting from your own PS3 disc ISO or extracted game dump, intro sequence, main menus, menu audio, controller/keyboard input, and native Windows text-input prompts. Full in-match gameplay, match audio, and long-session saves are still experimental and actively being tested.
+
+---
+
+### Plays Natively on Windows x64 — No PS3 Emulator Required
+
+- **Direct native execution (`MLB16Recomp.exe`):** The game's PowerPC (`15,768` functions) and SPU (`5` embedded programs plus audio/job modules) code are statically recompiled to run directly on your Windows CPU, paired with a Direct3D 12 graphics layer and native Windows audio.
+- **60 Hz pacing & responsive menus:** Frame timing, SPU synchronization, and menu navigation run smoothly at 60 FPS on modern Windows systems.
+
+### Easy First-Time Setup — Load Directly From Your PS3 ISO or Game Folder
+
+- **Simple game picker on first launch:** If you open `MLB16Recomp.exe` without command-line arguments, a setup prompt lets you choose either your **PS3 `.iso` disc image** or an **extracted `PS3_GAME` dump folder**, and remembers your choice in `mlb16_config.ini`.
+- **Automatic disc-key detection:** Place a `.dkey` file (32 hex digits) next to your `.iso` with the same name, or set `PS3_ISO_DKEY`, and the built-in ISO reader mounts the disc directly without needing to unpack huge `.WAD` archives first.
+- **Clear error messages:** If the `.iso`, disc key, or decrypted `EBOOT.elf` cannot be opened, a clear error dialog tells you what is missing instead of closing silently.
+- **Game files are not included:** You must supply your own legal copy of *MLB The Show 16 (USA)* (`BCUS01089`, `01.00`), including a decrypted `EBOOT.elf`.
+
+### Sharper Graphics & Smoother Frame Times with Direct3D 12
+
+- **Persistent shader cache on disk:** Compiled GPU shaders are saved locally after the first time they are seen, cutting down shader-compilation stutter on later launches.
+- **Accurate sky & dynamic textures:** Offscreen textures rendered into PS3 main memory (such as dynamic sky/cubemap passes) are synced back properly so lighting and backgrounds render cleanly.
+- **Flexible display options:** Launch in a window (`--windowed`), borderless fullscreen (`--fullscreen`), or test custom internal resolutions (`--resolution 720p` / `1080p` / `1440p` / `4k`), VSync (`--vsync on` / `off`), and anisotropic filtering (`--aniso 0..16`).
+
+### Faster Player & Stadium 3D Animation (Native Edge Geometry)
+
+- **Native PC math for heavy 3D scenes:** The game's SPU "Edge" geometry jobs (skinning, blending, and culling players and stadium geometry) run through optimized AVX2/FMA native PC code (`Play_MLB16_EdgeHLE.bat` or `--edge-hle on`, enabled by default), with automatic fallback to the recompiled SPU code for unsupported job paths.
+- **Easy troubleshooting toggle:** Pass `--edge-hle off` at any time if you want to compare visuals against the baseline SPU path.
+
+### Full Menu Audio & Native Windows Keyboard Popups
+
+- **Clean menu audio:** All SPU audio mixer/WWS workloads run natively through WASAPI without dropouts in the main menu.
+- **Native Windows text-input dialog (`cellOskDialog`):** When the game asks you to enter text (such as a profile or player name), a real Windows text box pops up so you can type directly with your physical keyboard.
+
+### Built-In Performance Tools for Testers
+
+- **One-command capture (`tools/profile.ps1`):** Contributors and testers can record frame timelines, Windows CPU/GPU usage, and slowest-frame summaries (`tools/summarize_profile.py`) to help track down remaining gameplay bottlenecks.
+
+---
+
+### For Developers
+
+- **Runtime:** `ps3recomp @ 91f67ebd` (`codex/mlb-recomp`) — includes persistent D3D12 shader cache (`3fd752f1`), MAIN-RAM offscreen render-target readback (`1857d36d`), and the native Win32 `cellOskDialog` host (`91f67ebd`).
+- **Build & Packaging:** Built with `clang-cl` + `Ninja` in `Release` (`/O1 /DNDEBUG`) with `MLB16_FAST_SPU=ON`; packaged via `tools/package_release.ps1`.
+- **Metadata:** Tracked PPU function/import maps under `analysis/01.00/` (plus `analysis/01.10/` reference metadata) and empty trophy skeleton `gamedata/trophies/NPWR09772.json`.

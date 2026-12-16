@@ -1,0 +1,12 @@
+{
+ "entry_opd": "0x10a21c0",
+ "entry_code": "0x1c628",
+ "entry_toc": "0x10d5780",
+ "module_toc": "0x10d5780",
+ "opd_base": "0x10a1d40",
+ "opd_size": "0x2ba40",
+ "opd_count": 22344,
+ "function_count": 15768,
+ "e_type": 2,
+ "load_segments": 2
+}
