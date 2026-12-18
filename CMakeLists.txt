@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MLB16Recomp LANGUAGES C CXX)
+project(MLB16Recomp VERSION 0.3.0 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
     message(FATAL_ERROR "Build with Windows clang-cl for the D3D12 and SPU runtime.")
@@ -59,6 +59,7 @@ if(MLB16_FAST_SPU)
     set_source_files_properties(${EDGE_HLE_SOURCES} PROPERTIES COMPILE_OPTIONS "/O2;/clang:-mavx2;/clang:-mfma")
 endif()
 
+set(PS3RECOMP_PAD_USE_SDL3 ON)
 add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ps3recomp_sdk" EXCLUDE_FROM_ALL)
 # Both MLB ports register the fixed-buffer WWS policy as image 1.
 target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_WWS_FIXED_POLICY_IMAGE=1)
@@ -87,6 +88,7 @@ target_include_directories(MLB16Recomp PRIVATE
     "${PS3RECOMP_DIR}/runtime/memory"
     "${PS3RECOMP_DIR}/runtime/syscalls"
     "${PS3RECOMP_DIR}/runtime/platform"
+    "${PS3RECOMP_DIR}/libs/input"
     "${PS3RECOMP_DIR}/libs/video")
 target_compile_options(MLB16Recomp PRIVATE /clang:-fwrapv /clang:-fno-strict-aliasing)
 target_link_libraries(MLB16Recomp PRIVATE ps3recomp_runtime bcrypt comdlg32 dbghelp gdi32 ole32 shell32 user32 winmm)

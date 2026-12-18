@@ -39,7 +39,7 @@ cmake -S . -B build -G Ninja "-DPS3RECOMP_DIR=$sdk" -DCMAKE_C_COMPILER=clang-cl 
 cmake --build build --parallel 8
 ```
 
-The default SPU build uses AVX2 and FMA. Set `-DMLB16_FAST_SPU=OFF` at configure time for CPUs without them.
+The default SPU build uses AVX2 and FMA. Set `-DMLB16_FAST_SPU=OFF` at configure time for CPUs without them. CMake downloads SDL3 on the first configure and links it into the game executable.
 
 ## Running
 
@@ -50,6 +50,12 @@ For an encrypted ISO, place a local `.dkey` containing the 32 hexadecimal digits
 ```
 
 The default AVX2/FMA build enables the native Edge HLE geometry path from MLB 15. Pass `--edge-hle off` to disable it. Jobs that fall back to SPU execution can use the recompiled entries at `0x0A8A0` and `0x108EC` in the geometry module. Set `EDGE_HLE_STATS=1` for periodic job counts.
+
+### Controllers
+
+SDL3 supports Xbox controllers and recognizes DualShock 4 and DualSense over USB or Bluetooth. Existing keyboard controls are available when player 1 has no gamepad.
+
+For a DualShock 3 on Windows, use the Sony SIXAXIS driver or [DsHidMini in SXS mode](https://docs.nefarius.at/projects/DsHidMini/v3/HID-Device-Modes-Explained/). For Bluetooth with DsHidMini, also use [BthPS3](https://github.com/nefarius/BthPS3).
 
 ## Profiling
 

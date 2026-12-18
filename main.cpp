@@ -40,6 +40,7 @@
 
 #include "port_extension.h"   /* optional build extensions (PORT_EXTENSIONS) */
 #include "iso_vfs.h"
+#include "cellPad.h"
 
 #ifdef _WIN32
 #include <commdlg.h>
@@ -1246,6 +1247,8 @@ int main(int argc, char** argv)
     ppu_fs_register();       /* cellFs over the game directory */
     mlb_register_stubs();    /* MLB 16 NID bridges & stubs */
     lv2_init_syscalls();     /* the lv2 syscall table */
+
+    cellPadHostInit();
 
     /* Install the guest-callback hook, then start the frame clock. It no-ops
      * until the title registers its vblank and flip handlers during init. */

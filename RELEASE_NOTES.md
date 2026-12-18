@@ -1,3 +1,18 @@
+# MLB 16 Recomp 0.3.0
+
+- Added SDL3 gamepad support on Windows. DualSense and DualShock 4 can connect over USB or Bluetooth through their native HIDAPI drivers.
+- Added DualShock 3 support through the Sony SIXAXIS driver or [DsHidMini in SXS mode](https://docs.nefarius.at/projects/DsHidMini/v3/HID-Device-Modes-Explained/). For Bluetooth with DsHidMini, use [BthPS3](https://github.com/nefarius/BthPS3).
+- Xbox controllers remain supported, and the existing keyboard controls are available when player 1 has no controller. A reconnected gamepad can reclaim its previous player slot if that slot is free.
+- SDL3 is statically linked into the Windows executable.
+
+Virtual DualSense, DualShock 3 and Xbox controllers were used to check button mapping, sticks, rumble, reconnection and keyboard fallback. Physical PlayStation controller testing is pending.
+
+The verification suite passed all 42 runtime CTest cases, the standalone RSX and PPU checks, and 35-second startup and rendering checks in both MLB 15 and MLB 16. MLB 16 detected an Xbox 360 controller during startup.
+
+Runtime `ps3recomp @ 2c34f372`, the same revision used by MLB 15 Recomp 0.7.0.
+
+---
+
 # MLB 16 Recomp 0.2.0
 
 Windows x64 update introducing the dedicated desktop launcher (**`MLB16Launcher.exe`**), full-screen 100% TV safe-area defaults, stadium video board fixes, and atomic savedata recreation.
