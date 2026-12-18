@@ -1,3 +1,40 @@
+# MLB 16 Recomp 0.2.0
+
+Windows x64 update introducing the dedicated desktop launcher (**`MLB16Launcher.exe`**), full-screen 100% TV safe-area defaults, stadium video board fixes, and atomic savedata recreation.
+
+> [!IMPORTANT]
+> **Upgrading from 0.1.0 (removing old black borders):** If you already launched `0.1.0`, your existing user settings file saved the old `93%` safe-area value. Delete `vfs\dev_hdd0\game\BCUS01089_R\USRDIR\US32_1220648747.dat` (next to `MLB16Recomp.exe`) before launching `0.2.0`, or raise **Display Area** to `100%` in the in-game Options menu, so the new full-screen default takes effect.
+
+---
+
+### New Standalone Windows Launcher (`MLB16Launcher.exe`)
+
+- **One-click setup validation & launch:** Validates your `.iso` (plain decrypted ISO or encrypted Redump ISO with a `<name>.dkey` sidecar / `PS3_ISO_DKEY`) or extracted `PS3_GAME` dump folder (`BCUS01089`), and auto-detects your decrypted `EBOOT.ELF`.
+- **Built-in `EBOOT.BIN` extractor for ISO users:** Use **Settings → Extract EBOOT.BIN from ISO** to extract `PS3_GAME\USRDIR\EBOOT.BIN` directly to `%APPDATA%\MLB16Launcher\prepared` so you can decrypt it with your own tool (such as RPCS3's *Utilities → Decrypt PS3 Binaries*); the resulting `EBOOT.elf` is picked up automatically on return.
+- **Easy graphics settings & log viewer:** Configure internal/window resolution (`720p`, `900p`, `1080p`, `1440p`, `4K`), Borderless Fullscreen, VSync, and Anisotropic Filtering (`Off`, `2x`, `4x`, `8x`, `16x`). Preferences are stored in `%APPDATA%\MLB16Launcher\launcher.ini` and the last run's output is saved in `%APPDATA%\MLB16Launcher\last_run.log`.
+
+### Full-Screen Display by Default (TV Safe-Area 100% Fix)
+
+- **No more black borders around the screen:** Default TV safe-area sizing (`HORIZONTAL_SIZE` and `VERTICAL_SIZE`) is now `100%` (`1280×720`) instead of the PS3 overscan default of `93%` (`1190×670` with `45px` left/right and `25px` top/bottom borders).
+
+### Stadium Video Boards & Broadcast Presentation Fixes
+
+- **Working video boards & scoreboards:** Configured the D3D12 main-memory render-target readback range (`0x00015100`–`0x002C0100`) and shared SPU texture refresh tracking so stadium video boards and scoreboards update during presentation and live play.
+
+### Savedata Recreation Fix
+
+- **Reliable repeated saves:** `cellSaveData` now handles slot recreation atomically (`temp` stage swap after write completion), preventing leftover stale files when saving repeatedly into the same slot.
+
+---
+
+### For Developers
+
+- **Runtime:** `ps3recomp @ 7a1aca1a` (`codex/mlb-recomp`) — shared across MLB 15 and MLB 16 (`cellSaveData` atomic slot recreation, bounded video board readbacks, and SPU texture refresh tracking).
+- **Verification:** Verified with `verify_mlb_all.ps1` (`42/42` `ps3recomp` CTest cases, standalone RSX layout/primitive tests, PPU scaffold ratchet, and MLB 15 + MLB 16 builds and startup smoke tests), plus live verification of the updated `MLB16Recomp.exe` reaching the Main Menu at full `1280×720` (`vp=0,0,1280x720`, zero black borders).
+- **Packaging:** Built with `clang-cl` + `Ninja` in `Release` (`/O1 /DNDEBUG`, `MLB16_FAST_SPU=ON`) and packaged via `tools/package_release.ps1` including both `MLB16Recomp.exe` and `MLB16Launcher.exe`.
+
+---
+
 # MLB 16 Recomp 0.1.0
 
 First public experimental release of **MLB 16 Recomp** for Windows x64 — a native PC port of *MLB The Show 16* (`BCUS01089`, version `01.00`) built by translating the original PS3 game code into native Windows code instead of running a full PS3 emulator.
