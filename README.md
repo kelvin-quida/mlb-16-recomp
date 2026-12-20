@@ -43,6 +43,14 @@ The default SPU build uses AVX2 and FMA. Set `-DMLB16_FAST_SPU=OFF` at configure
 
 ## Running
 
+### RecompLauncher
+
+The Windows release ZIP includes `recomplauncher.json` for [RecompLauncher](https://recomplauncher.com/). In Setup, select your US base-game ISO (`BCUS01089`, version `01.00`) and its `EBOOT.ELF`, or select an extracted game folder with `PS3_GAME/USRDIR/EBOOT.ELF`.
+
+The game's page offers window mode, resolution, VSync, anisotropic filtering, and the native Edge geometry toggle. Auto opens in fullscreen from Big Picture. RecompLauncher keeps saves and trophies in its per-game data folder and offers actions to open saves and clear the temporary PS3 cache.
+
+### Command line
+
 For an encrypted ISO, place a local `.dkey` containing the 32 hexadecimal digits alongside the ISO with the same base name, or set `PS3_ISO_DKEY` in your shell. The port also accepts an extracted game directory containing `PS3_GAME`.
 
 ```powershell

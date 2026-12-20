@@ -1005,6 +1005,18 @@ static void prepare_mlb16_gamedata_and_sfo(void)
         snprintf(dst_path, sizeof(dst_path), "%s/%s", gd_dir, item.rel);
         int64_t disk_sz = host_file_size_win32(dst_path);
         bool need_copy = item.exact_size ? (disk_sz != src_sz) : (disk_sz <= 0);
+        if (item.exact_size) {
+            char cache_path[sizeof(dst_path) + sizeof(".dec")];
+            snprintf(cache_path, sizeof(cache_path), "%s.dec", dst_path);
+            const int64_t cache_sz = host_file_size_win32(cache_path);
+            // Older builds could write the disc file into this generated cache during install.
+            if (cache_sz >= 0 && (need_copy || cache_sz == 0 || cache_sz == src_sz)) {
+                if (DeleteFileA(cache_path))
+                    printf("[boot] invalidated stale Game Data cache '%s.dec'\n", item.rel);
+                else if (GetLastError() != ERROR_FILE_NOT_FOUND)
+                    fprintf(stderr, "[boot] WARNING: could not invalidate Game Data cache '%s.dec'\n", item.rel);
+            }
+        }
         if (!need_copy) continue;
 
         if (copy_ps3_game_file(dump_root, item.rel, dst_path, src_sz)) {

@@ -1,3 +1,16 @@
+# MLB 16 Recomp 0.4.0
+
+- Added RecompLauncher support on Windows x64. Set up the game from a PS3 ISO or an extracted game folder. Configure window mode, resolution, VSync, anisotropic filtering, and native Edge Geometry from the game page.
+- RecompLauncher now manages the game's saves and trophies and provides actions to open the saves folder and clear the temporary PS3 cache.
+- Fixed a first-launch stall after game-data setup. The runtime keeps installation writes on the original files, and MLB 16 removes the invalid cache files left by earlier builds.
+- In a first-run RecompLauncher test with an empty data folder, MLB 16 reached the main menu at 720p with about 133 MB of local data. The large game archives were read from the ISO in place.
+
+Verification covered all 42 runtime tests, the filesystem regression test, standalone RSX and PPU checks, and 45-second startup and rendering checks in both MLB 15 and MLB 16.
+
+Runtime `ps3recomp @ d64c7192`.
+
+---
+
 # MLB 16 Recomp 0.3.0
 
 - Added SDL3 gamepad support on Windows. DualSense and DualShock 4 can connect over USB or Bluetooth through their native HIDAPI drivers.

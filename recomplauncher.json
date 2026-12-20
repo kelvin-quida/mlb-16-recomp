@@ -1,0 +1,128 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "MLB The Show 16",
+  "repo": "kelvin-quida/mlb-16-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your copy of MLB The Show 16 (BCUS01089, version 01.00) as a PS3 disc image (.iso) or extracted game folder.",
+      "help": "For a disc image, also select your EBOOT.ELF. For an extracted copy, select the folder containing PS3_GAME and include EBOOT.ELF in PS3_GAME/USRDIR.",
+      "formats": [
+        { "type": "file", "extensions": ["iso"], "requires": ["eboot"] },
+        { "type": "folder" }
+      ],
+      "check": {
+        "ids": ["BCUS01089"]
+      }
+    },
+    {
+      "id": "eboot",
+      "label": "Decrypted EBOOT.ELF",
+      "help": "Select the EBOOT.ELF for your MLB The Show 16 base disc (version 01.00).",
+      "role": "other",
+      "formats": [
+        { "type": "file", "extensions": ["elf"] }
+      ]
+    }
+  ],
+  "start": {
+    "program": ["MLB16Recomp.exe"],
+    "args": [
+      "--game={input:game}",
+      "--eboot={input:eboot}"
+    ]
+  },
+  "saves": [
+    "{data}/gamedata/dev_hdd0/home/00000001/savedata",
+    "{data}/gamedata/trophies"
+  ],
+  "folders": {
+    "saves": [{ "path": "{data}/gamedata/dev_hdd0/home/00000001/savedata" }],
+    "cache": [{ "path": "{data}/dev_hdd1" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
+    { "id": "clear-cache", "label": "Clear Cache", "help": "Clears the temporary PS3 hard drive cache (dev_hdd1).", "clear": "cache" }
+  ],
+  "exit_codes": {
+    "2": "Decrypted EBOOT.ELF was not found or could not be loaded. Select the base-disc EBOOT.ELF in Setup for an ISO, or place it at PS3_GAME/USRDIR/EBOOT.ELF for an extracted game.",
+    "3": "Could not find your copy of MLB The Show 16 (BCUS01089). Pick your .iso or extracted PS3_GAME folder again on the game's page."
+  },
+  "settings": [
+    {
+      "id": "window",
+      "label": "Window Mode",
+      "group": "Display",
+      "in": "args",
+      "help": "Auto starts fullscreen in Big Picture mode and windowed on desktop.",
+      "choices": [
+        { "label": "Auto (Fullscreen in Big Picture)", "args": [] },
+        { "label": "Windowed", "args": ["--windowed"] },
+        { "label": "Borderless Fullscreen", "args": ["--fullscreen"] }
+      ]
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "group": "Display",
+      "in": "args",
+      "help": "Internal 3D rendering and window resolution. 720p is the PlayStation 3 original; higher resolutions look sharper.",
+      "choices": [
+        { "label": "720p (1280x720)", "args": ["--resolution=720p"] },
+        { "label": "900p (1600x900)", "args": ["--resolution=900p"] },
+        { "label": "1080p (1920x1080)", "args": ["--resolution=1080p"] },
+        { "label": "1440p (2560x1440)", "args": ["--resolution=1440p"] },
+        { "label": "4K (3840x2160)", "args": ["--resolution=4k"] }
+      ]
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Graphics",
+      "in": "args",
+      "help": "Wait for your display's vertical refresh to prevent screen tearing.",
+      "choices": [
+        { "label": "On", "args": [] },
+        { "label": "Off", "args": ["--vsync=off"] }
+      ]
+    },
+    {
+      "id": "aniso",
+      "label": "Anisotropic Filtering",
+      "group": "Graphics",
+      "in": "args",
+      "help": "Improves texture sharpness on the field and stadium at oblique angles. Game default is 8x.",
+      "choices": [
+        { "label": "8x (Default)", "args": [] },
+        { "label": "Off", "args": ["--aniso=0"] },
+        { "label": "2x", "args": ["--aniso=2"] },
+        { "label": "4x", "args": ["--aniso=4"] },
+        { "label": "16x", "args": ["--aniso=16"] }
+      ]
+    },
+    {
+      "id": "edge_hle",
+      "label": "Native Edge Geometry (AVX2)",
+      "group": "Advanced",
+      "advanced": true,
+      "in": "args",
+      "help": "Runs PS3 Edge SPU skinning and animation jobs natively on your CPU. Turn off only for troubleshooting visual glitches.",
+      "choices": [
+        { "label": "On (Default)", "args": [] },
+        { "label": "Off", "args": ["--edge-hle=off"] }
+      ]
+    }
+  ],
+  "groups": [
+    { "id": "Advanced", "advanced": true }
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "d3d12": "11_0"
+      }
+    }
+  }
+}
