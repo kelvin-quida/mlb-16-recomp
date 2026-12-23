@@ -1,3 +1,21 @@
+# MLB 16 Recomp 0.4.3
+
+## Stadium stands are no longer washed out in white
+
+Fixed a lighting bug where stadium stands and concrete appeared blown out in pure white (such as in Home Run Derby at Petco Park). The game now receives the real sky lighting data from the GPU instead of reading uninitialized memory, so stands, seats, and concrete show natural shading and detail.
+
+## Removed the temporary Fenway Park concrete workaround
+
+With stadium lighting fixed at the root cause, the temporary darkening tweak previously used for Fenway Park's upper-deck concrete is no longer needed. Fenway Park was re-checked during a daytime exhibition under clear skies and renders with natural concrete shading and no white clipping.
+
+## Windows download
+
+Download **MLB16Recomp-0.4.3-win64.zip** from the release assets. It includes the Windows x64 game executable and the standalone launcher.
+
+All 42 shared runtime tests, standalone RSX checks, and startup checks for both MLB 15 and MLB 16 passed. Shared runtime `ps3recomp @ 787b905e`.
+
+---
+
 # MLB 16 Recomp 0.4.2
 
 ## Team logos update when you switch teams

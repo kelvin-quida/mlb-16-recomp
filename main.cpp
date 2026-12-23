@@ -139,8 +139,6 @@ void     cellSpurs_diag_dump(const char* why, uint32_t getoff, uint32_t put);
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_set_main_rt_readback_range(uint32_t io_offset, uint32_t bytes);
 extern "C" void rsx_d3d12_backend_set_main_rt_sync_range(uint32_t io_offset, uint32_t bytes);
-extern "C" void rsx_d3d12_backend_set_material_gain(uint32_t shader_hash, const uint8_t signature[16],
-                                                  uint32_t constant, float gain);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
 #  define rsx_backend_init    rsx_d3d12_backend_init
@@ -1266,14 +1264,6 @@ int main(int argc, char** argv)
     constexpr uint32_t lighting_scratch_end = 0x018CA900u;
     rsx_d3d12_backend_set_main_rt_sync_range(lighting_scratch_start,
                                             lighting_scratch_end - lighting_scratch_start);
-    // Fenway's upper-deck concrete clips in the stadium shader before its sRGB
-    // export. Lower its linear color gain, identified by the diffuse texture
-    // contents so the adjustment follows the material across VRAM allocations.
-    constexpr uint8_t fenway_concrete[] = {
-        0xd3, 0x9c, 0x71, 0x8c, 0xab, 0xae, 0xbf, 0xb5,
-        0xd3, 0x9c, 0x91, 0x8c, 0xfa, 0xe8, 0xea, 0xfe,
-    };
-    rsx_d3d12_backend_set_material_gain(0xDFA8E0FDu, fenway_concrete, 26u, 0.64f);
 #endif
     g_rsx_ready_evt = CreateEventA(NULL, TRUE, FALSE, NULL);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
