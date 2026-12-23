@@ -2,6 +2,7 @@
 #include "edge_hle.h"
 #include "spu_dma.h"
 #include "spu_coherency.h"
+#include "spu_coh_bitmap.h"
 
 #include <atomic>
 #include <chrono>
@@ -135,6 +136,41 @@ void maybe_report_stats(bool force_time_check) noexcept {
                  static_cast<unsigned long long>(top_mask));
 }
 
+inline bool spu_coh_range_has_reserved(uint32_t a0, uint32_t a1) noexcept {
+    const unsigned char* bits = g_spu_coh_bits;
+    if (!bits) {
+        return false;
+    }
+    const uint32_t l0 = a0 >> SPU_COH_LINE_SHIFT;
+    const uint32_t l1 = a1 >> SPU_COH_LINE_SHIFT;
+    const uint32_t b0 = l0 >> 3;
+    const uint32_t b1 = l1 >> 3;
+    const uint8_t head_mask = static_cast<uint8_t>(0xFFu << (l0 & 7u));
+    const uint8_t tail_mask = static_cast<uint8_t>(0xFFu >> (7u - (l1 & 7u)));
+    if (b0 == b1) {
+        return (bits[b0] & static_cast<uint8_t>(head_mask & tail_mask)) != 0u;
+    }
+    if ((bits[b0] & head_mask) != 0u) {
+        return true;
+    }
+    uint32_t i = b0 + 1u;
+    while (i + 8u <= b1) {
+        uint64_t w;
+        std::memcpy(&w, bits + i, 8u);
+        if (w != 0ULL) {
+            return true;
+        }
+        i += 8u;
+    }
+    while (i < b1) {
+        if (bits[i] != 0u) {
+            return true;
+        }
+        ++i;
+    }
+    return (bits[b1] & tail_mask) != 0u;
+}
+
 bool write_ea_coherent(spu_context* ctx, uint32_t ea, const void* src, uint32_t size) noexcept {
     if (size == 0u) {
         return true;
@@ -146,17 +182,7 @@ bool write_ea_coherent(spu_context* ctx, uint32_t ea, const void* src, uint32_t 
     const uint32_t a0 = ea & ~127u;
     const uint32_t a1 = (ea + size - 1u) & ~127u;
 
-    bool span_reserved = false;
-    for (uint32_t a = a0;; a += 128u) {
-        if (spu_coh_is_reserved(a)) {
-            span_reserved = true;
-            break;
-        }
-        if (a == a1) {
-            break;
-        }
-    }
-
+    const bool span_reserved = spu_coh_range_has_reserved(a0, a1);
     if (span_reserved) {
         spu_lockline_lock();
         std::memcpy(vm_base + ea, src, size);
@@ -171,15 +197,17 @@ bool write_ea_coherent(spu_context* ctx, uint32_t ea, const void* src, uint32_t 
         spu_lockline_unlock();
     } else {
         std::memcpy(vm_base + ea, src, size);
-        for (uint32_t a = a0;; a += 128u) {
-            if (spu_coh_is_reserved(a)) {
-                spu_lockline_lock();
-                spu_coh_notify_write_except(a, ctx);
-                spu_lockline_unlock();
+        if (spu_coh_range_has_reserved(a0, a1)) {
+            spu_lockline_lock();
+            for (uint32_t a = a0;; a += 128u) {
+                if (spu_coh_is_reserved(a)) {
+                    spu_coh_notify_write_except(a, ctx);
+                }
+                if (a == a1) {
+                    break;
+                }
             }
-            if (a == a1) {
-                break;
-            }
+            spu_lockline_unlock();
         }
     }
 
@@ -458,6 +486,7 @@ extern "C" int edge_hle_runtime_try_vm(spu_context* ctx) {
     job.input_buf = ctx->ls + input_base_lsa;
     job.input_size = input_size;
     job.spu_id = spu_id;
+    job.pre_scanned_mask = mask;
 
     RuntimeHostState host{};
     host.ctx = ctx;

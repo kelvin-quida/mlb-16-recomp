@@ -19,6 +19,7 @@ set(SPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/spu" CACHE PATH
 set(HLE_NID_TABLE "${CMAKE_CURRENT_SOURCE_DIR}/generated/ppu_hle_nids.cpp" CACHE FILEPATH
     "Registration unit produced by gen_hle_nids.py --all")
 option(MLB16_FAST_SPU "Use the MLB 15 SPU fast floating-point path (requires AVX2 and FMA)" ON)
+option(MLB16_FAST_PPU "Compile recompiled PPU code with /O2 and PPU_FAST_FP (long full rebuild)" OFF)
 
 foreach(required IN ITEMS "${PS3RECOMP_DIR}/CMakeLists.txt" "${RECOMP_DIR}/ppu_recomp.h"
         "${SPU_DIR}/sources.cmake" "${SPU_DIR}/wws/register.c"
@@ -39,6 +40,21 @@ list(APPEND SPU_GENERATED_SOURCES
     "${SPU_DIR}/jobs/jobmods_signatures.c"
     "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
 set_source_files_properties(${PPU_SOURCES} PROPERTIES COMPILE_OPTIONS "/w;/bigobj")
+if(MLB16_FAST_PPU)
+    set_property(SOURCE ${PPU_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS PPU_FAST_FP)
+    set_property(SOURCE ${PPU_SOURCES} APPEND PROPERTY COMPILE_OPTIONS /O2 /clang:-mavx2 /clang:-mfma)
+endif()
+set(MLB16_HOST_HOT_SOURCES
+    main.cpp
+    iso_vfs.c
+    stubs.cpp
+    port_extension.cpp
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp"
+    "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp"
+    "${HLE_NID_TABLE}")
+set_source_files_properties(${MLB16_HOST_HOT_SOURCES} PROPERTIES COMPILE_OPTIONS "/O2")
 set_source_files_properties(${SPU_GENERATED_SOURCES} PROPERTIES
     COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT
     COMPILE_OPTIONS "/O2")

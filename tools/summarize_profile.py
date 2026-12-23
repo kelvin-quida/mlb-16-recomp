@@ -19,6 +19,10 @@ SPAN_NAMES = {
     6: "RSX semaphore timeout",
     7: "RSX FIFO drain",
     10: "Host present",
+    11: "GPU encode",
+    12: "GPU wait",
+    13: "GPU readback",
+    14: "GPU exec",
     15: "PPU HLE",
 }
 
@@ -108,7 +112,8 @@ def main():
         row = overlaps[i]
         details = ", ".join(f"{k} {row[k]:.1f} ms" for k in
                             ("SPU work", "SPU channel wait", "RSX FIFO drain", "RSX semaphore",
-                             "RSX semaphore timeout") if k in active_spans)
+                             "RSX semaphore timeout", "GPU encode", "GPU wait", "GPU readback",
+                             "GPU exec") if k in active_spans)
         print(f"  {flips[i] / 1e6:8.3f} s  {durations[i]:7.2f} ms  {details}")
     print("\nPPU call sites with the most overlap across these intervals (summed across threads):")
     for (name, thread, arg, site), ms in sorted(callsites.items(), key=lambda item: -item[1])[:10]:

@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$Game,
     [string]$Data,
+    [string]$Exe,
     [ValidateRange(0, 3600)][int]$StartSecond = 120,
     [ValidateRange(1, 600)][int]$Seconds = 240,
     [ValidateSet('on', 'off')][string]$EdgeHle,
@@ -13,10 +14,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root 'build/MLB16Recomp.exe'
+$exePath = if ($Exe) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Exe) } else { Join-Path $root 'build/MLB16Recomp.exe' }
 $eboot = Join-Path $root 'EBOOT.elf'
 $gamePath = (Resolve-Path -LiteralPath $Game).Path
-if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $eboot)) {
+if (!(Test-Path -LiteralPath $exePath) -or !(Test-Path -LiteralPath $eboot)) {
     throw 'Compile o MLB16Recomp e coloque EBOOT.elf na raiz.'
 }
 $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
@@ -56,7 +57,7 @@ try {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name)
         [Environment]::SetEnvironmentVariable($name, $settings[$name])
     }
-    $gameProcess = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $root `
+    $gameProcess = Start-Process -FilePath $exePath -ArgumentList $arguments -WorkingDirectory $root `
         -WindowStyle $windowStyle -PassThru -RedirectStandardOutput "$capture/stdout.log" `
         -RedirectStandardError "$capture/stderr.log"
 } finally {
@@ -69,6 +70,7 @@ Set-Content -LiteralPath "$capture/pid.txt" -Value $gameProcess.Id
 Write-Host "Captura em $capture"
 Write-Host "Trace por $Seconds s a partir de $StartSecond s no relógio do runtime. Feche o jogo para gerar o resumo."
 $gpuAvailable = $true
+$gpuMemAvailable = $true
 $processCountersAvailable = $true
 $hostFile = Join-Path $capture 'host.csv'
 while (!$gameProcess.HasExited) {
@@ -77,6 +79,7 @@ while (!$gameProcess.HasExited) {
     $sampleTime = $clock.Elapsed.TotalSeconds
     $process = $null
     $engines = $null
+    $gpuMem = $null
     if ($processCountersAvailable) {
         try {
             $process = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfProc_Process `
@@ -95,10 +98,21 @@ while (!$gameProcess.HasExited) {
             $gpuAvailable = $false
         }
     }
+    if ($gpuMemAvailable) {
+        try {
+            $gpuMem = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory `
+                -Filter "Name LIKE 'pid_$($gameProcess.Id)_%'")
+        } catch {
+            Write-Warning "Contadores de memória da GPU indisponíveis. $_"
+            $gpuMemAvailable = $false
+        }
+    }
     if ($gameProcess.HasExited) { break }
     $enginePrefix = "pid_$($gameProcess.Id)_"
     $gpu3d = $engines | Where-Object { $_.Name.StartsWith($enginePrefix) -and $_.Name.EndsWith('_3D') }
     $gpuCopy = $engines | Where-Object { $_.Name.StartsWith($enginePrefix) -and $_.Name.EndsWith('_Copy') }
+    $vramDedMb = if ($gpuMem) { [math]::Round((($gpuMem | Measure-Object -Property DedicatedUsage -Sum).Sum) / 1MB, 2) } else { $null }
+    $vramShrMb = if ($gpuMem) { [math]::Round((($gpuMem | Measure-Object -Property SharedUsage -Sum).Sum) / 1MB, 2) } else { $null }
     [pscustomobject]@{
         launch_elapsed_s = $sampleTime.ToString('F3', [Globalization.CultureInfo]::InvariantCulture)
         cpu_s = $gameProcess.TotalProcessorTime.TotalSeconds.ToString('F3', [Globalization.CultureInfo]::InvariantCulture)
@@ -106,6 +120,8 @@ while (!$gameProcess.HasExited) {
         io_read_bytes_per_s = $process.IOReadBytesPersec
         gpu_3d_max_pct = ($gpu3d | Measure-Object -Property UtilizationPercentage -Maximum).Maximum
         gpu_copy_max_pct = ($gpuCopy | Measure-Object -Property UtilizationPercentage -Maximum).Maximum
+        vram_ded_mb = $vramDedMb
+        vram_shr_mb = $vramShrMb
     } | Export-Csv -Path $hostFile -Append -NoTypeInformation
     Start-Sleep -Seconds 1
 }
@@ -114,7 +130,18 @@ if (Test-Path -LiteralPath $timeline) {
     & $python (Join-Path $PSScriptRoot 'summarize_profile.py') $timeline --csv "$capture/frames.csv" |
         Tee-Object -FilePath "$capture/summary.txt"
     if ($LASTEXITCODE -ne 0) { throw "Falha ao analisar o trace em $timeline." }
+    $ftraceReport = Join-Path $root 'ps3recomp/tools/ftrace_report.py'
+    if (Test-Path -LiteralPath $ftraceReport) {
+        & $python $ftraceReport $timeline --frames 2 --ms-per-col 1.0 > "$capture/ftrace_report.txt"
+    }
 } else {
     Write-Warning "O runtime encerrou sem gravar o trace. Consulte $capture/stderr.log."
+}
+if (Test-Path -LiteralPath "$capture/stderr.log") {
+    $gpuLines = @(Select-String -LiteralPath "$capture/stderr.log" -Pattern '^\[D3D12-GPU\]')
+    if ($gpuLines.Count -gt 0) {
+        $gpuLines | ForEach-Object { $_.Line } | Set-Content -LiteralPath "$capture/d3d12_gpu.txt"
+        Write-Host "Resumo [D3D12-GPU] ($($gpuLines.Count) janelas) salvo em $capture/d3d12_gpu.txt"
+    }
 }
 Write-Host "Código de saída do jogo $($gameProcess.ExitCode). Captura em $capture"

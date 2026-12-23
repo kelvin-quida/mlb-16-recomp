@@ -2736,7 +2736,8 @@ EdgeJobResult edge_hle_run_job(const EdgeJobInput* job, const EdgeHostOps* ops, 
         return res;
     }
 
-    const uint64_t mask = edge_hle_scan_opcode_mask(job->input_buf, job->input_size);
+    const uint64_t mask = job->pre_scanned_mask ? job->pre_scanned_mask
+                                                : edge_hle_scan_opcode_mask(job->input_buf, job->input_size);
     res.op_mask = mask;
     if (!edge_hle_can_handle(mask)) {
         res.status = EDGE_HLE_UNSUPPORTED_OPCODE;

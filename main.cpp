@@ -1231,6 +1231,7 @@ int main(int argc, char** argv)
     if (!getenv("SPURS_IDLE_PROBE")) _putenv_s("SPURS_IDLE_PROBE", "0");
     if (!getenv("PS3RECOMP_SPURS_STORE_WAKE")) _putenv_s("PS3RECOMP_SPURS_STORE_WAKE", "1");
     if (!getenv("PS3RECOMP_SPU_LOCKED_LLAR")) _putenv_s("PS3RECOMP_SPU_LOCKED_LLAR", "1");
+    if (!getenv("PS3RECOMP_SPU_LIVE_HOLDERS")) _putenv_s("PS3RECOMP_SPU_LIVE_HOLDERS", "1");
 #endif
 
     printf("=== MLB The Show 16 (ps3recomp) ===\n");

@@ -57,6 +57,7 @@ typedef struct EdgeJobInput {
     const uint8_t* input_buf;
     uint32_t input_size;
     uint32_t spu_id;
+    uint64_t pre_scanned_mask;
 } EdgeJobInput;
 
 typedef enum EdgeJobStatus {
