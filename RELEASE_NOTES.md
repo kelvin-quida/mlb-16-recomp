@@ -1,3 +1,21 @@
+# MLB 16 Recomp 0.4.2
+
+## Team logos update when you switch teams
+
+The team selection screen now shows the correct logo as you cycle through teams. The fix prevents parts of the previous team's logo from carrying over to the next one.
+
+## Correct team logos in 3D lineup presentations
+
+Team logos update correctly on the 3D lineup graphics shown during a game. We checked team switching and the lineup presentation in a Mets vs. Blue Jays exhibition using Broadcast mode.
+
+## Windows download
+
+Download **MLB16Recomp-0.4.2-win64.zip** from the release assets. It includes the Windows x64 game executable and the standalone launcher.
+
+All 42 shared runtime tests and the startup checks for both games passed. Shared runtime `ps3recomp @ f7a36fdc`.
+
+---
+
 # MLB 16 Recomp 0.4.1
 
 ## Sharper backgrounds during camera transitions
