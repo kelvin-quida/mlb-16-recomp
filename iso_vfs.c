@@ -20,7 +20,9 @@
 #define MAX_OPEN_FILES   128
 #define MAX_OPEN_DIRS    64
 #define MAX_UNENC_REG    16
-#define CACHE_SLOTS      1024  /* 2 MB decrypted sector cache */
+#define BLOCK_SECTORS      64u                          /* 128 KB per cached block */
+#define BLOCK_BYTES        (BLOCK_SECTORS * SECTOR_SIZE)
+#define BLOCK_CACHE_SLOTS  128u                         /* 16 MB decrypted LRU cache */
 
 typedef struct {
     uint32_t lba;
@@ -50,10 +52,10 @@ typedef struct {
 } IsoDirSlot;
 
 typedef struct {
-    uint32_t lba;
-    int      valid;
-    uint8_t  data[SECTOR_SIZE];
-} CacheSlot;
+    uint32_t block_lba;
+    uint32_t valid_sectors;
+    uint64_t last_used;
+} BlockCacheMeta;
 
 static CRITICAL_SECTION   s_lock;
 static volatile LONG      s_init_state = 0; /* 0 = uninit, 1 = initing, 2 = done */
@@ -70,7 +72,11 @@ static IsoEntry*          s_entries = NULL;
 static int                s_entry_count = 0;
 static IsoFileSlot        s_files[MAX_OPEN_FILES];
 static IsoDirSlot         s_dirs[MAX_OPEN_DIRS];
-static CacheSlot*         s_cache = NULL;
+static uint32_t           s_total_sectors = 0;
+static BlockCacheMeta     s_cache_meta[BLOCK_CACHE_SLOTS];
+static uint8_t*           s_cache_data = NULL;
+static uint8_t*           s_raw_buf = NULL;
+static uint64_t           s_lru_clock = 0;
 
 static uint32_t rd_be32(const uint8_t* p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -101,47 +107,119 @@ static int is_encrypted_sector(uint32_t lba) {
 }
 
 /* Caller holds s_lock. */
+static int block_has_encrypted_sector(uint32_t block_lba, uint32_t nsec) {
+    if (!s_aes_key || nsec == 0)
+        return 0;
+    uint32_t end_lba = block_lba + nsec - 1;
+    for (uint32_t i = 0; i < s_unenc_count; i++) {
+        if (block_lba >= s_unenc_start[i] && end_lba <= s_unenc_end[i])
+            return 0;
+    }
+    return 1;
+}
+
+/* Caller holds s_lock. */
+static uint32_t read_raw_bytes(uint64_t off, uint8_t* out, uint32_t want) {
+    uint32_t total = 0;
+    while (total < want) {
+        uint64_t cur = off + total;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof(ov));
+        ov.Offset = (DWORD)(cur & 0xFFFFFFFFULL);
+        ov.OffsetHigh = (DWORD)(cur >> 32);
+        DWORD got = 0;
+        if (!ReadFile(s_iso_handle, out + total, want - total, &got, &ov) || got == 0)
+            break;
+        total += got;
+    }
+    return total;
+}
+
+/* Caller holds s_lock. */
 static int read_raw_sector(uint32_t lba, uint8_t* out) {
-    uint64_t off = (uint64_t)lba * SECTOR_SIZE;
-    OVERLAPPED ov;
-    memset(&ov, 0, sizeof(ov));
-    ov.Offset = (DWORD)(off & 0xFFFFFFFFULL);
-    ov.OffsetHigh = (DWORD)(off >> 32);
-    DWORD got = 0;
-    if (!ReadFile(s_iso_handle, out, SECTOR_SIZE, &got, &ov) || got != SECTOR_SIZE)
+    return read_raw_bytes((uint64_t)lba * SECTOR_SIZE, out, SECTOR_SIZE) == SECTOR_SIZE ? 0 : -1;
+}
+
+/* Caller holds s_lock. */
+static int get_decrypted_block(uint32_t block_lba) {
+    for (uint32_t i = 0; i < BLOCK_CACHE_SLOTS; i++) {
+        if (s_cache_meta[i].valid_sectors > 0 && s_cache_meta[i].block_lba == block_lba) {
+            s_cache_meta[i].last_used = ++s_lru_clock;
+            return (int)i;
+        }
+    }
+
+    if (block_lba >= s_total_sectors)
         return -1;
-    return 0;
+    uint32_t want_sectors = BLOCK_SECTORS;
+    if (s_total_sectors - block_lba < want_sectors)
+        want_sectors = s_total_sectors - block_lba;
+
+    int victim = -1;
+    uint64_t oldest = UINT64_MAX;
+    for (uint32_t i = 0; i < BLOCK_CACHE_SLOTS; i++) {
+        if (s_cache_meta[i].valid_sectors == 0) {
+            victim = (int)i;
+            break;
+        }
+        if (s_cache_meta[i].last_used < oldest) {
+            oldest = s_cache_meta[i].last_used;
+            victim = (int)i;
+        }
+    }
+    if (victim < 0) victim = 0;
+
+    uint8_t* dst_block = s_cache_data + (size_t)victim * BLOCK_BYTES;
+    int needs_dec = block_has_encrypted_sector(block_lba, want_sectors);
+    uint8_t* read_dst = needs_dec ? s_raw_buf : dst_block;
+
+    uint32_t got_bytes = read_raw_bytes((uint64_t)block_lba * SECTOR_SIZE,
+                                        read_dst, want_sectors * SECTOR_SIZE);
+    uint32_t got_sectors = got_bytes / SECTOR_SIZE;
+    if (got_sectors == 0) {
+        s_cache_meta[victim].valid_sectors = 0;
+        return -1;
+    }
+
+    if (needs_dec) {
+        for (uint32_t s = 0; s < got_sectors; s++) {
+            uint32_t lba = block_lba + s;
+            uint8_t* src = s_raw_buf + (size_t)s * SECTOR_SIZE;
+            uint8_t* dst = dst_block + (size_t)s * SECTOR_SIZE;
+            if (is_encrypted_sector(lba)) {
+                uint8_t iv[16];
+                memset(iv, 0, 12);
+                iv[12] = (uint8_t)((lba >> 24) & 0xFF);
+                iv[13] = (uint8_t)((lba >> 16) & 0xFF);
+                iv[14] = (uint8_t)((lba >>  8) & 0xFF);
+                iv[15] = (uint8_t)(lba & 0xFF);
+                ULONG out_len = 0;
+                NTSTATUS st = BCryptDecrypt(s_aes_key, src, SECTOR_SIZE, NULL, iv, 16,
+                                            dst, SECTOR_SIZE, &out_len, 0);
+                if (st != 0 || out_len != SECTOR_SIZE) {
+                    s_cache_meta[victim].valid_sectors = 0;
+                    return -1;
+                }
+            } else {
+                memcpy(dst, src, SECTOR_SIZE);
+            }
+        }
+    }
+
+    s_cache_meta[victim].block_lba = block_lba;
+    s_cache_meta[victim].valid_sectors = got_sectors;
+    s_cache_meta[victim].last_used = ++s_lru_clock;
+    return victim;
 }
 
 /* Caller holds s_lock. */
 static const uint8_t* get_decrypted_sector(uint32_t lba) {
-    uint32_t slot_idx = lba & (CACHE_SLOTS - 1);
-    CacheSlot* cs = &s_cache[slot_idx];
-    if (cs->valid && cs->lba == lba)
-        return cs->data;
-
-    uint8_t raw[SECTOR_SIZE];
-    if (read_raw_sector(lba, raw) != 0)
+    uint32_t block_lba = lba & ~(BLOCK_SECTORS - 1u);
+    uint32_t sec_in_block = lba - block_lba;
+    int slot = get_decrypted_block(block_lba);
+    if (slot < 0 || sec_in_block >= s_cache_meta[slot].valid_sectors)
         return NULL;
-
-    if (s_aes_key && is_encrypted_sector(lba)) {
-        uint8_t iv[16];
-        memset(iv, 0, 12);
-        iv[12] = (uint8_t)((lba >> 24) & 0xFF);
-        iv[13] = (uint8_t)((lba >> 16) & 0xFF);
-        iv[14] = (uint8_t)((lba >>  8) & 0xFF);
-        iv[15] = (uint8_t)(lba & 0xFF);
-        ULONG out_len = 0;
-        NTSTATUS st = BCryptDecrypt(s_aes_key, raw, SECTOR_SIZE, NULL, iv, 16,
-                                    cs->data, SECTOR_SIZE, &out_len, 0);
-        if (st != 0 || out_len != SECTOR_SIZE)
-            return NULL;
-    } else {
-        memcpy(cs->data, raw, SECTOR_SIZE);
-    }
-    cs->lba = lba;
-    cs->valid = 1;
-    return cs->data;
+    return s_cache_data + (size_t)slot * BLOCK_BYTES + (size_t)sec_in_block * SECTOR_SIZE;
 }
 
 static int find_entry_by_path(const char* norm_path) {
@@ -281,13 +359,19 @@ int ps3_iso_init(const char* iso_path, const char* dkey_hex) {
     }
 
     s_iso_handle = CreateFileA(iso_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (s_iso_handle == INVALID_HANDLE_VALUE) {
         fprintf(stderr, "[iso_vfs] ISO not found at '%s' (disabled)\n", iso_path);
         s_active = 0;
         s_init_state = 2;
         return -1;
     }
+
+    LARGE_INTEGER fsz;
+    if (GetFileSizeEx(s_iso_handle, &fsz) && fsz.QuadPart > 0)
+        s_total_sectors = (uint32_t)((uint64_t)fsz.QuadPart / SECTOR_SIZE);
+    else
+        s_total_sectors = 0;
 
     uint8_t dkey[16];
     if (hex_to_bytes(dkey_hex, dkey, 16) == 0) {
@@ -298,8 +382,23 @@ int ps3_iso_init(const char* iso_path, const char* dkey_hex) {
         }
     }
 
-    s_cache = (CacheSlot*)calloc(CACHE_SLOTS, sizeof(CacheSlot));
+    s_cache_data = (uint8_t*)malloc((size_t)BLOCK_CACHE_SLOTS * BLOCK_BYTES);
+    s_raw_buf = (uint8_t*)malloc(BLOCK_BYTES);
     s_entries = (IsoEntry*)calloc(MAX_ISO_ENTRIES, sizeof(IsoEntry));
+    memset(s_cache_meta, 0, sizeof(s_cache_meta));
+    s_lru_clock = 0;
+    if (!s_cache_data || !s_raw_buf || !s_entries) {
+        free(s_cache_data); s_cache_data = NULL;
+        free(s_raw_buf); s_raw_buf = NULL;
+        free(s_entries); s_entries = NULL;
+        if (s_aes_key) { BCryptDestroyKey(s_aes_key); s_aes_key = NULL; }
+        if (s_aes_alg) { BCryptCloseAlgorithmProvider(s_aes_alg, 0); s_aes_alg = NULL; }
+        CloseHandle(s_iso_handle);
+        s_iso_handle = INVALID_HANDLE_VALUE;
+        s_active = 0;
+        s_init_state = 2;
+        return -1;
+    }
 
     uint8_t s0[SECTOR_SIZE], pvd[SECTOR_SIZE], jvd[SECTOR_SIZE], vd[SECTOR_SIZE];
     int has_pvd = 0, has_jvd = 0;
@@ -324,8 +423,10 @@ int ps3_iso_init(const char* iso_path, const char* dkey_hex) {
         uint32_t nreg = rd_be32(s0);
         if (nreg && !s_aes_key) {
             fprintf(stderr, "[iso_vfs] Encrypted ISO requires its disc key via .dkey or PS3_ISO_DKEY.\n");
-            free(s_cache); free(s_entries);
-            if (s_aes_alg) BCryptCloseAlgorithmProvider(s_aes_alg, 0);
+            free(s_cache_data); s_cache_data = NULL;
+            free(s_raw_buf); s_raw_buf = NULL;
+            free(s_entries); s_entries = NULL;
+            if (s_aes_alg) { BCryptCloseAlgorithmProvider(s_aes_alg, 0); s_aes_alg = NULL; }
             CloseHandle(s_iso_handle);
             s_iso_handle = INVALID_HANDLE_VALUE;
             s_init_state = 2;
@@ -375,6 +476,11 @@ int ps3_iso_init(const char* iso_path, const char* dkey_hex) {
                 iso_path, is_joliet ? "Joliet" : "ISO9660", s_entry_count, s_unenc_count);
     } else {
         fprintf(stderr, "[iso_vfs] Failed to parse PVD in '%s'\n", iso_path);
+        free(s_cache_data); s_cache_data = NULL;
+        free(s_raw_buf); s_raw_buf = NULL;
+        free(s_entries); s_entries = NULL;
+        if (s_aes_key) { BCryptDestroyKey(s_aes_key); s_aes_key = NULL; }
+        if (s_aes_alg) { BCryptCloseAlgorithmProvider(s_aes_alg, 0); s_aes_alg = NULL; }
         CloseHandle(s_iso_handle);
         s_iso_handle = INVALID_HANDLE_VALUE;
         s_active = 0;
@@ -514,16 +620,21 @@ int64_t ps3_iso_pread(int iso_handle, uint64_t offset, void* dst, uint64_t nbyte
         uint32_t lba = e->extents[found].lba + (uint32_t)(in_ext / SECTOR_SIZE);
         uint32_t sec_off = (uint32_t)(in_ext % SECTOR_SIZE);
         uint64_t ext_rem = e->extents[found].size - in_ext;
-        uint64_t chunk = SECTOR_SIZE - sec_off;
-        if (chunk > ext_rem) chunk = ext_rem;
-        if (chunk > nbytes - done) chunk = nbytes - done;
 
-        const uint8_t* sec = get_decrypted_sector(lba);
-        if (!sec) {
+        uint32_t block_lba = lba & ~(BLOCK_SECTORS - 1u);
+        uint32_t sec_in_block = lba - block_lba;
+        int slot = get_decrypted_block(block_lba);
+        if (slot < 0 || sec_in_block >= s_cache_meta[slot].valid_sectors) {
             LeaveCriticalSection(&s_lock);
             return done > 0 ? (int64_t)done : -1;
         }
-        memcpy(out + done, sec + sec_off, (size_t)chunk);
+        uint64_t blk_off = (uint64_t)sec_in_block * SECTOR_SIZE + sec_off;
+        uint64_t blk_rem = (uint64_t)s_cache_meta[slot].valid_sectors * SECTOR_SIZE - blk_off;
+        uint64_t chunk = blk_rem;
+        if (chunk > ext_rem) chunk = ext_rem;
+        if (chunk > nbytes - done) chunk = nbytes - done;
+
+        memcpy(out + done, s_cache_data + (size_t)slot * BLOCK_BYTES + blk_off, (size_t)chunk);
         done += chunk;
         cur += chunk;
     }

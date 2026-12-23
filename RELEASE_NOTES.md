@@ -1,3 +1,17 @@
+# MLB 16 Recomp 0.4.4
+
+## Much faster loading times from PS3 ISO images
+
+Optimized the built-in PS3 ISO reader (`iso_vfs.c`) to read contiguous 128 KB blocks instead of individual 2 KB sectors with OS read-ahead disabled, and upgraded the decrypted cache from 2 MB direct-mapped to a 16 MB LRU block cache. This dramatically speeds up boot, menu, and match loading from PS3 ISO images across all drives—especially DRAM-less SATA SSDs and mechanical hard drives (measured sequential ISO read throughput improved from 57.8 MB/s to 452.9 MB/s on a SATA SSD).
+
+## Windows download
+
+Download **MLB16Recomp-0.4.4-win64.zip** from the release assets. It includes the Windows x64 game executable and the standalone launcher.
+
+Verified with byte-for-byte ISO decryption, multi-extent 4 GiB boundary, and EOF tests against the encrypted MLB 16 ISO. Shared runtime `ps3recomp @ 787b905e`.
+
+---
+
 # MLB 16 Recomp 0.4.3
 
 ## Stadium stands are no longer washed out in white
