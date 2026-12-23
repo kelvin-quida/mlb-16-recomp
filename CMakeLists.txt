@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(MLB16Recomp VERSION 0.4.0 LANGUAGES C CXX)
+project(MLB16Recomp VERSION 0.4.1 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
     message(FATAL_ERROR "Build with Windows clang-cl for the D3D12 and SPU runtime.")

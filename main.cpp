@@ -138,6 +138,9 @@ void     cellSpurs_diag_dump(const char* why, uint32_t getoff, uint32_t put);
 #if defined(_WIN32)
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_set_main_rt_readback_range(uint32_t io_offset, uint32_t bytes);
+extern "C" void rsx_d3d12_backend_set_main_rt_sync_range(uint32_t io_offset, uint32_t bytes);
+extern "C" void rsx_d3d12_backend_set_material_gain(uint32_t shader_hash, const uint8_t signature[16],
+                                                  uint32_t constant, float gain);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
 #  define rsx_backend_init    rsx_d3d12_backend_init
@@ -448,6 +451,43 @@ static bool alloc_guest_vm(void)
     }
 #endif
     return vm_base != nullptr;
+}
+
+static void disable_mlb16_depth_of_field()
+{
+    const char* depth_of_field = getenv("MLB16_DEPTH_OF_FIELD");
+    if (depth_of_field && strcmp(depth_of_field, "1") == 0)
+        return;
+
+    // BCUS01089 v01.00 has four variants of the fullscreen depth-of-field
+    // shader. Replace the final blend with MOV H0, R2 (R3 in the last
+    // variant), which exports the original scene color sampled from unit 0.
+    // RSX instruction words are stored with their 16-bit halves swapped.
+    struct FragmentExport {
+        uint32_t address;
+        uint32_t original[4];
+        uint32_t sharp_color_source;
+    };
+    static constexpr FragmentExport exports[] = {
+        {0x01111F70, {0x1E810440, 0x01041C9C, 0xC9000021, 0xC8080001}, 0xC8081C9D},
+        {0x01112330, {0x1E810440, 0x01041C9C, 0xC9000021, 0xC8080001}, 0xC8081C9D},
+        {0x011126F0, {0x1E810440, 0x01041C9C, 0xC9000021, 0xC8080001}, 0xC8081C9D},
+        {0x01112BC0, {0x1E810440, 0x01081C9C, 0xC9040021, 0xC9000001}, 0xC80C1C9D},
+    };
+
+    for (const auto& shader : exports) {
+        for (uint32_t word = 0; word < 4; ++word) {
+            if (vm_read32(shader.address + word * 4) != shader.original[word])
+                return;
+        }
+    }
+    for (const auto& shader : exports) {
+        vm_write32(shader.address,      0x1E810140);
+        vm_write32(shader.address + 4,  shader.sharp_color_source);
+        vm_write32(shader.address + 8,  0xC8000001);
+        vm_write32(shader.address + 12, 0xC8000001);
+    }
+    printf("[video] Cinematic depth of field disabled\n");
 }
 
 /* ---------------------------------------------------------------------------
@@ -1221,6 +1261,19 @@ int main(int argc, char** argv)
     constexpr uint32_t board_scratch_end = 0x002C0100u;
     rsx_d3d12_backend_set_main_rt_readback_range(board_scratch_start,
                                                 board_scratch_end - board_scratch_start);
+    // The stadium lighting cubemap's SPU compressor starts on an RSX texture label.
+    constexpr uint32_t lighting_scratch_start = 0x01775200u;
+    constexpr uint32_t lighting_scratch_end = 0x018CA900u;
+    rsx_d3d12_backend_set_main_rt_sync_range(lighting_scratch_start,
+                                            lighting_scratch_end - lighting_scratch_start);
+    // Fenway's upper-deck concrete clips in the stadium shader before its sRGB
+    // export. Lower its linear color gain, identified by the diffuse texture
+    // contents so the adjustment follows the material across VRAM allocations.
+    constexpr uint8_t fenway_concrete[] = {
+        0xd3, 0x9c, 0x71, 0x8c, 0xab, 0xae, 0xbf, 0xb5,
+        0xd3, 0x9c, 0x91, 0x8c, 0xfa, 0xe8, 0xea, 0xfe,
+    };
+    rsx_d3d12_backend_set_material_gain(0xDFA8E0FDu, fenway_concrete, 26u, 0.64f);
 #endif
     g_rsx_ready_evt = CreateEventA(NULL, TRUE, FALSE, NULL);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
@@ -1241,6 +1294,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "ERROR: could not load %s\n", eboot_arg);
         return headless_launcher ? 2 : 1;
     }
+    disable_mlb16_depth_of_field();
 
     derive_vfs_root(eboot_arg);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);

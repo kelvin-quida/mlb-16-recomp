@@ -59,6 +59,8 @@ For an encrypted ISO, place a local `.dkey` containing the 32 hexadecimal digits
 
 The default AVX2/FMA build enables the native Edge HLE geometry path from MLB 15. Pass `--edge-hle off` to disable it. Jobs that fall back to SPU execution can use the recompiled entries at `0x0A8A0` and `0x108EC` in the geometry module. Set `EDGE_HLE_STATS=1` for periodic job counts.
 
+Cinematic depth of field is disabled by default to keep the background sharp during 3D transitions. Set `MLB16_DEPTH_OF_FIELD=1` in the game's environment to restore the original blur.
+
 ### Controllers
 
 SDL3 supports Xbox controllers and recognizes DualShock 4 and DualSense over USB or Bluetooth. Existing keyboard controls are available when player 1 has no gamepad.

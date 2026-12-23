@@ -1,3 +1,29 @@
+# MLB 16 Recomp 0.4.1
+
+## Sharper backgrounds during camera transitions
+
+The background stays in focus during 3D camera transitions. If you prefer the original cinematic blur, set `MLB16_DEPTH_OF_FIELD=1` before launching the game.
+
+## Better stadium lighting and more visible detail at Fenway Park
+
+The game now waits for the stadium lighting texture to finish rendering before using it. At Fenway Park, the upper-deck concrete is less washed out, so its surface detail is easier to see.
+
+## Fix for color glitches around projected shadows
+
+Invalid shadow coordinates can no longer send invalid color values into the scene.
+
+## Windows download
+
+Get `MLB16Recomp-0.4.1-win64.zip` from the release assets. It includes the game executable and the standalone launcher for Windows x64.
+
+## Tested on Windows
+
+Verified startup and exhibition games in MLB 16, including Fenway Park, and checked the shared graphics changes in an MLB 15 exhibition game.
+
+Runtime `ps3recomp @ 5ef96ff3`.
+
+---
+
 # MLB 16 Recomp 0.4.0
 
 - Added RecompLauncher support on Windows x64. Set up the game from a PS3 ISO or an extracted game folder. Configure window mode, resolution, VSync, anisotropic filtering, and native Edge Geometry from the game page.
