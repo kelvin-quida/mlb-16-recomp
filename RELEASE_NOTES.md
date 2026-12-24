@@ -1,3 +1,33 @@
+# MLB 16 Recomp 0.5.0
+
+## Unlocked frame rate during gameplay (with menus capped at 60 FPS)
+
+You can now run matches above 60 FPS with the new unlocked gameplay frame rate option and unlimited flip pacing mode, while menus stay capped at 60 FPS for stability and predictable UI navigation. Physics and simulation timing were updated to use an 8192 Hz delta-time grid so gameplay speed stays consistent at higher frame rates.
+
+## Much smoother gameplay with far fewer shader stutters
+
+Graphics pipelines and shaders now compile asynchronously on background worker threads, and shader/pipeline caches are flushed to disk in the background instead of stalling the game loop. This drastically reduces sudden pauses and frame drops when seeing new stadiums, players, or camera angles for the first time.
+
+## Faster 3D geometry and CPU performance
+
+3D geometry processing (Edge HLE) can now be offloaded to the GPU using Direct3D 12 compute shaders alongside faster AVX2 CPU paths. Additional CPU, PPU/VMX SIMD, SPU live-holder, and render-target sync optimizations eliminate unnecessary waits between the CPU and GPU—including skipping redundant MAIN-RAM syncs triggered by Edge geometry ring-buffer labels.
+
+## More responsive controller input without frame spikes
+
+Gamepad polling for SDL3 controllers (DualSense, DualShock 4, DualShock 3, and Xbox) now runs on a dedicated background thread. Controller rumble and device polling no longer stall the main game thread during gameplay.
+
+## Simpler setup and launch experience
+
+Added a ready-to-use `Play_MLB16.bat` launcher script (replacing older extra `.bat` files) and a new end-user `README_RELEASE.md` (included as `README.md` in the download package) with straightforward instructions for getting started.
+
+## Windows download
+
+Download **MLB16Recomp-0.5.0-win64.zip** from the release assets. It includes the Windows x64 game executable, the standalone launcher, `Play_MLB16.bat`, and the updated setup guide.
+
+Runtime: `ps3recomp @ bff37df4`.
+
+---
+
 # MLB 16 Recomp 0.4.4
 
 ## Much faster loading times from PS3 ISO images

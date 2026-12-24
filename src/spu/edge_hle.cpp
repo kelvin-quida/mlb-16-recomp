@@ -1,6 +1,10 @@
 #include "edge_hle.h"
 #include "rsx_d3d12_edge_gpu.h"
 
+#ifdef _WIN32
+extern "C" void rsx_d3d12_backend_ignore_main_rt_sync_label(uint32_t sem_offset);
+#endif
+
 #include <immintrin.h>
 
 #include <algorithm>
@@ -13,6 +17,22 @@
 #include <cstring>
 
 namespace {
+
+inline void note_edge_ring_label(uint32_t ring_label_ea) noexcept {
+#ifdef _WIN32
+    static std::atomic<uint64_t> s_seen[4]{};
+    const uint32_t off = ring_label_ea & 0xFF0u;
+    const uint32_t idx = (off >> 4) & 0xFFu;
+    const uint64_t bit = 1ull << (idx & 63u);
+    if ((s_seen[idx >> 6].load(std::memory_order_relaxed) & bit) == 0u) {
+        if ((s_seen[idx >> 6].fetch_or(bit, std::memory_order_relaxed) & bit) == 0u) {
+            rsx_d3d12_backend_ignore_main_rt_sync_label(off);
+        }
+    }
+#else
+    (void)ring_label_ea;
+#endif
+}
 
 /* Opcode lengths in 16-bit halfwords from SPU LS 0x14740 (47 opcodes). */
 constexpr uint8_t kOpcodeLenHw[EDGE_HLE_NUM_OPCODES] = {
@@ -554,6 +574,7 @@ bool handle_op4(EdgeHleContext& ctx, const EdgeJobInput* job, const EdgeHostOps*
         ctx.ring_end_ea = rd_be32(ring_be + 4);
         ctx.ring_current_ea = rd_be32(ring_be + 8);
         ctx.ring_label_ea = rd_be32(ring_be + 12);
+        note_edge_ring_label(ctx.ring_label_ea);
     }
 
     if (ctx.vis_check_ea != 0u) {
@@ -3402,6 +3423,7 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
                 ring_end_ea     = rd_be32(ring_be + 4);
                 ring_current_ea = rd_be32(ring_be + 8);
                 ring_label_ea   = rd_be32(ring_be + 12);
+                note_edge_ring_label(ring_label_ea);
             }
             if (vis_check_ea != 0u) {
                 uint8_t vis_be[4]{};
