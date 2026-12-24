@@ -78,12 +78,17 @@ inline const RuntimeConfig& get_config() noexcept {
 
 struct Telemetry {
     std::atomic<uint64_t> ok{0};
+    std::atomic<uint64_t> gpu_ok{0};
+    std::atomic<uint64_t> gpu_skin{0};
+    std::atomic<uint64_t> gpu_bs{0};
+    std::atomic<uint64_t> gpu_culled{0};
     std::atomic<uint64_t> occ{0};
     std::atomic<uint64_t> alloc_fail{0};
     std::atomic<uint64_t> fb_unsup{0};
     std::atomic<uint64_t> fb_err{0};
     std::atomic<uint64_t> total_ns{0};
     std::atomic<uint64_t> top_fb_mask{0};
+    std::atomic<uint64_t> top_cpu_mask{0};
     std::atomic<int64_t> next_report_ns{0};
     std::atomic<uint32_t> err_logs{0};
     std::once_flag banner_once;
@@ -116,6 +121,10 @@ void maybe_report_stats(bool force_time_check) noexcept {
     }
 
     const uint64_t ok = g_stats.ok.load(std::memory_order_relaxed);
+    const uint64_t gok = g_stats.gpu_ok.load(std::memory_order_relaxed);
+    const uint64_t gskin = g_stats.gpu_skin.load(std::memory_order_relaxed);
+    const uint64_t gbs = g_stats.gpu_bs.load(std::memory_order_relaxed);
+    const uint64_t gcul = g_stats.gpu_culled.load(std::memory_order_relaxed);
     const uint64_t occ = g_stats.occ.load(std::memory_order_relaxed);
     const uint64_t af = g_stats.alloc_fail.load(std::memory_order_relaxed);
     const uint64_t fu = g_stats.fb_unsup.load(std::memory_order_relaxed);
@@ -124,16 +133,37 @@ void maybe_report_stats(bool force_time_check) noexcept {
     const uint64_t handled = ok + occ + af;
     const double avg_us = handled ? (static_cast<double>(ns) / static_cast<double>(handled) / 1000.0) : 0.0;
     const uint64_t top_mask = g_stats.top_fb_mask.load(std::memory_order_relaxed);
+    const uint64_t top_cpu_mask = g_stats.top_cpu_mask.load(std::memory_order_relaxed);
 
     std::fprintf(stderr,
-                 "[edge-hle] ok=%llu occ=%llu alloc_fail=%llu fb_unsup=%llu fb_err=%llu avg_us=%.2f top_fb_mask=0x%012llX\n",
+                 "[edge-hle] ok=%llu (gpu=%llu skin=%llu bs=%llu cull=%llu) occ=%llu alloc_fail=%llu fb_unsup=%llu fb_err=%llu avg_us=%.2f top_fb_mask=0x%012llX top_cpu_mask=0x%012llX\n",
                  static_cast<unsigned long long>(ok),
+                 static_cast<unsigned long long>(gok),
+                 static_cast<unsigned long long>(gskin),
+                 static_cast<unsigned long long>(gbs),
+                 static_cast<unsigned long long>(gcul),
                  static_cast<unsigned long long>(occ),
                  static_cast<unsigned long long>(af),
                  static_cast<unsigned long long>(fu),
                  static_cast<unsigned long long>(fe),
                  avg_us,
-                 static_cast<unsigned long long>(top_mask));
+                 static_cast<unsigned long long>(top_mask),
+                 static_cast<unsigned long long>(top_cpu_mask));
+    EdgeAabbDiag ad{};
+    edge_hle_get_aabb_diag(&ad);
+    std::fprintf(stderr,
+                 "[edge-aabb] cul(t0=%llu w=%llu z=%llu xy=%llu) keep(in=%llu strad=%llu no_cull=%llu no_pos=%llu op9_ok=%llu op9_skip=%llu bad_q=%llu)\n",
+                 static_cast<unsigned long long>(ad.cul_tris0),
+                 static_cast<unsigned long long>(ad.cul_w),
+                 static_cast<unsigned long long>(ad.cul_z),
+                 static_cast<unsigned long long>(ad.cul_xy),
+                 static_cast<unsigned long long>(ad.inside),
+                 static_cast<unsigned long long>(ad.straddle_w),
+                 static_cast<unsigned long long>(ad.no_cull),
+                 static_cast<unsigned long long>(ad.no_pos),
+                 static_cast<unsigned long long>(ad.op9_ok),
+                 static_cast<unsigned long long>(ad.op9_skip),
+                 static_cast<unsigned long long>(ad.bad_q));
 }
 
 inline bool spu_coh_range_has_reserved(uint32_t a0, uint32_t a1) noexcept {
@@ -514,6 +544,14 @@ extern "C" int edge_hle_runtime_try_vm(spu_context* ctx) {
         }
         if (res.status == EDGE_HLE_OK) {
             g_stats.ok.fetch_add(1, std::memory_order_relaxed);
+            if (res.gpu_offloaded) {
+                g_stats.gpu_ok.fetch_add(1, std::memory_order_relaxed);
+                if (res.gpu_skinned) g_stats.gpu_skin.fetch_add(1, std::memory_order_relaxed);
+                if (res.gpu_blended) g_stats.gpu_bs.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                g_stats.top_cpu_mask.store(res.op_mask, std::memory_order_relaxed);
+            }
+            if (res.gpu_culled) g_stats.gpu_culled.fetch_add(1, std::memory_order_relaxed);
         } else if (res.status == EDGE_HLE_OCCLUDED) {
             g_stats.occ.fetch_add(1, std::memory_order_relaxed);
         } else {

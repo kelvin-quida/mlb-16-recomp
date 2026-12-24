@@ -19,6 +19,40 @@ EDGE_MODULE_SHA256 = "0ddc0ba379a28dadea8e8ff52a0723e696e62df3a4614a50f1dbaaba2f
 EDGE_MODULE = "jobmod_8985f4aa5d54_eF5B8"
 EDGE_EXTRA_ENTRIES = (0x0A8A0, 0x108EC)
 
+# The relocatable WWS job has a zero link base, so the fixed-address
+# job scanner omits it. MLB loads it at 0x4000. Shuffle tables start at 0x67e0.
+START_JOB_SHA256 = "7b347f7c06cb2215c3e972e0248fc0794a8f993ccd64d97815f82b943c910c73"
+
+
+def lift_start_job(jobs: Path, elf):
+    import lift_jobmods
+    from ppu_loader import read_vaddr
+
+    raw = read_vaddr(elf, 0x0109D180, 0x2C10)
+    if not raw or hashlib.sha256(raw).hexdigest() != START_JOB_SHA256:
+        raise ValueError("Unexpected MLB 16 startup job")
+    name = "jobmod_start"
+    with tempfile.TemporaryDirectory(prefix="mlb16-start-") as directory:
+        job = lift_jobmods.lift_module(raw, name, str(jobs), str(Path(directory) / "start.elf"),
+                                       True, base=0x4000, code_end=0x67E0)
+    if not job or job["unsupported"] or job["entry"] != 0x4030:
+        raise ValueError("Failed to lift the startup job")
+    manifest = json.loads((jobs / "jobmods_manifest.json").read_text())
+    image = lift_jobmods.JOBMOD_IMAGE_BASE + len(manifest)
+    sig = ", ".join(f"0x{x:02x}" for x in raw[:16])
+    with (jobs / name / "spu_recomp.c").open("a", encoding="utf-8") as f:
+        f.write(f"""
+extern void spu_begin_image(int);
+extern void spu_overlay_register_sig(const uint8_t sig[16], int image_id);
+__attribute__((constructor)) static void mlb16_register_start_job(void)
+{{
+    spu_begin_image({image});
+    jobmod_start_spu_recomp_register();
+    spu_begin_image(0);
+    spu_overlay_register_sig((const uint8_t[16]){{{sig}}}, {image});
+}}
+""")
+
 
 def lift_edge_entries(jobs: Path, module: bytes):
     import lift_jobmods
@@ -167,6 +201,7 @@ def main():
     write_job_signatures(spu / "jobs", JOBMOD_IMAGE_BASE, elf_path)
     lift_edge_entries(spu / "jobs", edge_module)
     install_edge_hook(spu / "jobs")
+    lift_start_job(spu / "jobs", elf)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,15 @@
 #include "edge_hle.h"
+#include "rsx_d3d12_edge_gpu.h"
 
 #include <immintrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cfloat>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -810,45 +814,122 @@ bool handle_op10(EdgeHleContext& ctx, EdgeWorkspace* ws, const EdgeJobInput* job
     };
 
     const bool fast_word = (stride_bits <= 57u);
+    const uint32_t sh0 = bits[0] ? (64u - bits[0]) : 0u;
+    const uint32_t sh1 = bits[1] ? (64u - bits[0] - bits[1]) : 0u;
+    const uint32_t sh2 = bits[2] ? (64u - bits[0] - bits[1] - bits[2]) : 0u;
+    const uint32_t sh3 = bits[3] ? (64u - bits[0] - bits[1] - bits[2] - bits[3]) : 0u;
+    const uint64_t m0 = bits[0] ? masks[0] : 0ULL;
+    const uint64_t m1 = bits[1] ? masks[1] : 0ULL;
+    const uint64_t m2 = bits[2] ? masks[2] : 0ULL;
+    const uint64_t m3 = bits[3] ? masks[3] : 0ULL;
+
+    const __m256i v_bswap32 = _mm256_setr_epi8(
+        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12,
+        3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    const __m128i v_bswap16_128 = _mm_setr_epi8(
+        1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14);
+    const __m128i vs32_0 = _mm_cvtsi32_si128(static_cast<int>(bits[0] ? (32u - bits[0]) : 0u));
+    const __m128i vs32_1 = _mm_cvtsi32_si128(static_cast<int>(bits[1] ? (32u - bits[0] - bits[1]) : 0u));
+    const __m128i vs32_2 = _mm_cvtsi32_si128(static_cast<int>(bits[2] ? (32u - bits[0] - bits[1] - bits[2]) : 0u));
+    const __m128i vs32_3 = _mm_cvtsi32_si128(static_cast<int>(bits[3] ? (32u - bits[0] - bits[1] - bits[2] - bits[3]) : 0u));
+    const __m128i vs16_0 = _mm_cvtsi32_si128(static_cast<int>(bits[0] ? (16u - bits[0]) : 0u));
+    const __m128i vs16_1 = _mm_cvtsi32_si128(static_cast<int>(bits[1] ? (16u - bits[0] - bits[1]) : 0u));
+    const __m128i vs16_2 = _mm_cvtsi32_si128(static_cast<int>(bits[2] ? (16u - bits[0] - bits[1] - bits[2]) : 0u));
+    const __m128i vs16_3 = _mm_cvtsi32_si128(static_cast<int>(bits[3] ? (16u - bits[0] - bits[1] - bits[2] - bits[3]) : 0u));
+    const __m256i vm0 = _mm256_set1_epi32(static_cast<int32_t>(m0));
+    const __m256i vm1 = _mm256_set1_epi32(static_cast<int32_t>(m1));
+    const __m256i vm2 = _mm256_set1_epi32(static_cast<int32_t>(m2));
+    const __m256i vm3 = _mm256_set1_epi32(static_cast<int32_t>(m3));
+
     uint32_t bp = 0;
 
     for (uint32_t v = 0; v < n; v += 8u) {
-        alignas(32) uint32_t raw0[8]{};
-        alignas(32) uint32_t raw1[8]{};
-        alignas(32) uint32_t raw2[8]{};
-        alignas(32) uint32_t raw3[8]{};
+        __m256i r0, r1, r2, r3;
+        const bool full8 = (v + 8u <= ctx.num_verts);
+        const uint32_t byte0 = bp >> 3;
 
-        const uint32_t count = (v + 8u <= ctx.num_verts) ? 8u : (ctx.num_verts > v ? ctx.num_verts - v : 0u);
-        for (uint32_t lane = 0; lane < count; ++lane) {
-            const uint32_t byte_pos = bp >> 3;
-            if (fast_word && byte_pos + 8u <= avail_bytes) {
-                const uint64_t w = rd_be64(src + byte_pos);
-                uint32_t sh = 64u - (bp & 7u);
-                sh -= bits[0];
-                raw0[lane] = bits[0] ? static_cast<uint32_t>((w >> sh) & masks[0]) : 0u;
-                sh -= bits[1];
-                raw1[lane] = bits[1] ? static_cast<uint32_t>((w >> sh) & masks[1]) : 0u;
-                sh -= bits[2];
-                raw2[lane] = bits[2] ? static_cast<uint32_t>((w >> sh) & masks[2]) : 0u;
-                sh -= bits[3];
-                raw3[lane] = bits[3] ? static_cast<uint32_t>((w >> sh) & masks[3]) : 0u;
-            } else {
-                uint32_t cbp = bp;
-                raw0[lane] = bits[0] ? read_be_bits_safe(src, avail_bytes, cbp, bits[0]) : 0u;
-                cbp += bits[0];
-                raw1[lane] = bits[1] ? read_be_bits_safe(src, avail_bytes, cbp, bits[1]) : 0u;
-                cbp += bits[1];
-                raw2[lane] = bits[2] ? read_be_bits_safe(src, avail_bytes, cbp, bits[2]) : 0u;
-                cbp += bits[2];
-                raw3[lane] = bits[3] ? read_be_bits_safe(src, avail_bytes, cbp, bits[3]) : 0u;
+        if (stride_bits == 32u && full8 && byte0 + 32u <= avail_bytes) {
+            const __m256i w = _mm256_shuffle_epi8(
+                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + byte0)), v_bswap32);
+            r0 = _mm256_and_si256(_mm256_srl_epi32(w, vs32_0), vm0);
+            r1 = _mm256_and_si256(_mm256_srl_epi32(w, vs32_1), vm1);
+            r2 = _mm256_and_si256(_mm256_srl_epi32(w, vs32_2), vm2);
+            r3 = _mm256_and_si256(_mm256_srl_epi32(w, vs32_3), vm3);
+            bp += 256u;
+        } else if (stride_bits == 16u && full8 && byte0 + 16u <= avail_bytes) {
+            const __m128i w16 = _mm_shuffle_epi8(
+                _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + byte0)), v_bswap16_128);
+            const __m256i w = _mm256_cvtepu16_epi32(w16);
+            r0 = _mm256_and_si256(_mm256_srl_epi32(w, vs16_0), vm0);
+            r1 = _mm256_and_si256(_mm256_srl_epi32(w, vs16_1), vm1);
+            r2 = _mm256_and_si256(_mm256_srl_epi32(w, vs16_2), vm2);
+            r3 = _mm256_and_si256(_mm256_srl_epi32(w, vs16_3), vm3);
+            bp += 128u;
+        } else if (fast_word && full8 && ((bp + 7u * stride_bits) >> 3) + 8u <= avail_bytes) {
+            uint64_t w0 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            uint64_t w1 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            uint64_t w2 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            uint64_t w3 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            uint64_t w4 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            uint64_t w5 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            uint64_t w6 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            uint64_t w7 = rd_be64(src + (bp >> 3)) << (bp & 7u); bp += stride_bits;
+            r0 = _mm256_setr_epi32(
+                static_cast<int32_t>((w0 >> sh0) & m0), static_cast<int32_t>((w1 >> sh0) & m0),
+                static_cast<int32_t>((w2 >> sh0) & m0), static_cast<int32_t>((w3 >> sh0) & m0),
+                static_cast<int32_t>((w4 >> sh0) & m0), static_cast<int32_t>((w5 >> sh0) & m0),
+                static_cast<int32_t>((w6 >> sh0) & m0), static_cast<int32_t>((w7 >> sh0) & m0));
+            r1 = _mm256_setr_epi32(
+                static_cast<int32_t>((w0 >> sh1) & m1), static_cast<int32_t>((w1 >> sh1) & m1),
+                static_cast<int32_t>((w2 >> sh1) & m1), static_cast<int32_t>((w3 >> sh1) & m1),
+                static_cast<int32_t>((w4 >> sh1) & m1), static_cast<int32_t>((w5 >> sh1) & m1),
+                static_cast<int32_t>((w6 >> sh1) & m1), static_cast<int32_t>((w7 >> sh1) & m1));
+            r2 = _mm256_setr_epi32(
+                static_cast<int32_t>((w0 >> sh2) & m2), static_cast<int32_t>((w1 >> sh2) & m2),
+                static_cast<int32_t>((w2 >> sh2) & m2), static_cast<int32_t>((w3 >> sh2) & m2),
+                static_cast<int32_t>((w4 >> sh2) & m2), static_cast<int32_t>((w5 >> sh2) & m2),
+                static_cast<int32_t>((w6 >> sh2) & m2), static_cast<int32_t>((w7 >> sh2) & m2));
+            r3 = _mm256_setr_epi32(
+                static_cast<int32_t>((w0 >> sh3) & m3), static_cast<int32_t>((w1 >> sh3) & m3),
+                static_cast<int32_t>((w2 >> sh3) & m3), static_cast<int32_t>((w3 >> sh3) & m3),
+                static_cast<int32_t>((w4 >> sh3) & m3), static_cast<int32_t>((w5 >> sh3) & m3),
+                static_cast<int32_t>((w6 >> sh3) & m3), static_cast<int32_t>((w7 >> sh3) & m3));
+        } else {
+            alignas(32) uint32_t raw0[8]{};
+            alignas(32) uint32_t raw1[8]{};
+            alignas(32) uint32_t raw2[8]{};
+            alignas(32) uint32_t raw3[8]{};
+            const uint32_t count = full8 ? 8u : (ctx.num_verts > v ? ctx.num_verts - v : 0u);
+            for (uint32_t lane = 0; lane < count; ++lane) {
+                const uint32_t byte_pos = bp >> 3;
+                if (fast_word && byte_pos + 8u <= avail_bytes) {
+                    const uint64_t w = rd_be64(src + byte_pos) << (bp & 7u);
+                    raw0[lane] = static_cast<uint32_t>((w >> sh0) & m0);
+                    raw1[lane] = static_cast<uint32_t>((w >> sh1) & m1);
+                    raw2[lane] = static_cast<uint32_t>((w >> sh2) & m2);
+                    raw3[lane] = static_cast<uint32_t>((w >> sh3) & m3);
+                } else {
+                    uint32_t cbp = bp;
+                    raw0[lane] = bits[0] ? read_be_bits_safe(src, avail_bytes, cbp, bits[0]) : 0u;
+                    cbp += bits[0];
+                    raw1[lane] = bits[1] ? read_be_bits_safe(src, avail_bytes, cbp, bits[1]) : 0u;
+                    cbp += bits[1];
+                    raw2[lane] = bits[2] ? read_be_bits_safe(src, avail_bytes, cbp, bits[2]) : 0u;
+                    cbp += bits[2];
+                    raw3[lane] = bits[3] ? read_be_bits_safe(src, avail_bytes, cbp, bits[3]) : 0u;
+                }
+                bp += stride_bits;
             }
-            bp += stride_bits;
+            r0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(raw0));
+            r1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(raw1));
+            r2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(raw2));
+            r3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(raw3));
         }
 
-        const __m256i i0 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(raw0)), 2)), v_ib[0]);
-        const __m256i i1 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(raw1)), 2)), v_ib[1]);
-        const __m256i i2 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(raw2)), 2)), v_ib[2]);
-        const __m256i i3 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(_mm256_load_si256(reinterpret_cast<const __m256i*>(raw3)), 2)), v_ib[3]);
+        const __m256i i0 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(r0, 2)), v_ib[0]);
+        const __m256i i1 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(r1, 2)), v_ib[1]);
+        const __m256i i2 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(r2, 2)), v_ib[2]);
+        const __m256i i3 = _mm256_add_epi32(_mm256_or_si256(v_base, _mm256_slli_epi32(r3, 2)), v_ib[3]);
 
         const __m256 f0 = _mm256_fmadd_ps(_mm256_castsi256_ps(i0), v_sc[0], v_of[0]);
         const __m256 f1 = _mm256_fmadd_ps(_mm256_castsi256_ps(i1), v_sc[1], v_of[1]);
@@ -869,38 +950,33 @@ bool handle_op12(EdgeHleContext& ctx, EdgeWorkspace* ws, const EdgeJobInput* job
     if (mode != 0u || extra_tris > num_tris || src_off > job->input_size) {
         return false;
     }
-
+    const uint32_t tri_blocks = (num_tris + 7u) & ~7u;
+    if (tri_blocks > 16384u) {
+        return false;
+    }
     ctx.num_idx_in = static_cast<uint32_t>(num_tris) * 3u;
     ctx.num_idx_out = ctx.num_idx_in;
     ctx.seam_idx = static_cast<uint32_t>(extra_tris) * 3u;
 
-    const uint32_t tri_blocks = (static_cast<uint32_t>(num_tris) + 7u) & ~7u;
-    if (tri_blocks > 16384u) {
-        return false;
-    }
     const uint8_t* src = job->input_buf + src_off;
     const uint32_t avail_bytes = job->input_size - src_off;
-    uint16_t* dst = ws->indices;
-
-    // Shuffles 12 BE bytes (2 tris) per 128-bit lane -> two [i0, i1, i2, 0] LE quads.
     const __m256i shuf = _mm256_setr_epi8(
         1, 0, 3, 2, 5, 4, -1, -1, 7, 6, 9, 8, 11, 10, -1, -1,
         1, 0, 3, 2, 5, 4, -1, -1, 7, 6, 9, 8, 11, 10, -1, -1);
-
     uint32_t t = 0;
     while (t + 4u <= tri_blocks && t * 6u + 28u <= avail_bytes) {
         const __m128i lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + t * 6u));
         const __m128i hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + t * 6u + 12u));
         const __m256i v = _mm256_shuffle_epi8(_mm256_set_m128i(hi, lo), shuf);
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + t * 4u), v);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(ws->indices + t * 4u), v);
         t += 4u;
     }
     for (; t < tri_blocks; ++t) {
         const uint32_t b = t * 6u;
-        dst[t * 4u + 0u] = (b + 2u <= avail_bytes) ? rd_be16(src + b + 0u) : 0u;
-        dst[t * 4u + 1u] = (b + 4u <= avail_bytes) ? rd_be16(src + b + 2u) : 0u;
-        dst[t * 4u + 2u] = (b + 6u <= avail_bytes) ? rd_be16(src + b + 4u) : 0u;
-        dst[t * 4u + 3u] = 0u;
+        ws->indices[t * 4u + 0u] = (b + 2u <= avail_bytes) ? rd_be16(src + b + 0u) : 0u;
+        ws->indices[t * 4u + 1u] = (b + 4u <= avail_bytes) ? rd_be16(src + b + 2u) : 0u;
+        ws->indices[t * 4u + 2u] = (b + 6u <= avail_bytes) ? rd_be16(src + b + 4u) : 0u;
+        ws->indices[t * 4u + 3u] = 0u;
     }
     return true;
 }
@@ -1826,18 +1902,50 @@ bool handle_op29(EdgeHleContext& ctx, EdgeWorkspace* ws, const EdgeJobInput* job
     const uint32_t avail_bytes = src_lim - data_off;
     uint32_t bit_pos = 0u;
     const uint32_t bs_nv = ctx.bs_vert_count;
+    const bool fast_word = (total_bits <= 57u);
+    const uint32_t sh0 = bits[0] ? (64u - bits[0]) : 0u;
+    const uint32_t sh1 = bits[1] ? (64u - bits[0] - bits[1]) : 0u;
+    const uint32_t sh2 = bits[2] ? (64u - bits[0] - bits[1] - bits[2]) : 0u;
+    const uint32_t sh3 = bits[3] ? (64u - bits[0] - bits[1] - bits[2] - bits[3]) : 0u;
+    const uint64_t m0 = bits[0] ? ((1ULL << bits[0]) - 1ULL) : 0ULL;
+    const uint64_t m1 = bits[1] ? ((1ULL << bits[1]) - 1ULL) : 0ULL;
+    const uint64_t m2 = bits[2] ? ((1ULL << bits[2]) - 1ULL) : 0ULL;
+    const uint64_t m3 = bits[3] ? ((1ULL << bits[3]) - 1ULL) : 0ULL;
+    const __m128i v_base_i = _mm_set1_epi32(0x3F800000);
+    const __m128i v_iadd = _mm_loadu_si128(reinterpret_cast<const __m128i*>(iadd));
+    const __m128 v_scale = _mm_loadu_ps(scale);
+    const __m128 v_bias = _mm_loadu_ps(bias);
+    const __m128 v_weight = _mm_set1_ps(weight);
+    const __m128 v_cnt_mask = _mm_castsi128_ps(_mm_setr_epi32(
+        cnt > 0u ? -1 : 0, cnt > 1u ? -1 : 0, cnt > 2u ? -1 : 0, cnt > 3u ? -1 : 0));
 
     for (uint32_t i = 0; i < bs_nv; ++i) {
         const uint32_t v = ws->bs_verts[i];
         float* dst_v = tbl + v * 4u;
-        for (uint32_t c = 0; c < 4u; ++c) {
-            const uint32_t nb = bits[c];
-            const uint32_t u = read_bits_be(data_ptr, avail_bytes, bit_pos, nb);
-            bit_pos += nb;
-            if (c < cnt) {
-                const uint32_t f_bits = (0x3F800000u | (u << 2)) + iadd[c];
-                const float delta = std::fmaf(std::bit_cast<float>(f_bits), scale[c], bias[c]);
-                dst_v[c] = std::fmaf(delta, weight, dst_v[c]);
+        const uint32_t byte_pos = bit_pos >> 3;
+        if (fast_word && byte_pos + 8u <= avail_bytes) {
+            const uint64_t w = rd_be64(data_ptr + byte_pos) << (bit_pos & 7u);
+            bit_pos += total_bits;
+            const __m128i vu = _mm_setr_epi32(
+                static_cast<int32_t>((w >> sh0) & m0),
+                static_cast<int32_t>((w >> sh1) & m1),
+                static_cast<int32_t>((w >> sh2) & m2),
+                static_cast<int32_t>((w >> sh3) & m3));
+            const __m128 orig = _mm_loadu_ps(dst_v);
+            const __m128i f_bits = _mm_add_epi32(_mm_or_si128(v_base_i, _mm_slli_epi32(vu, 2)), v_iadd);
+            const __m128 delta = _mm_fmadd_ps(_mm_castsi128_ps(f_bits), v_scale, v_bias);
+            const __m128 upd = _mm_fmadd_ps(delta, v_weight, orig);
+            _mm_storeu_ps(dst_v, _mm_blendv_ps(orig, upd, v_cnt_mask));
+        } else {
+            for (uint32_t c = 0; c < 4u; ++c) {
+                const uint32_t nb = bits[c];
+                const uint32_t u = read_bits_be(data_ptr, avail_bytes, bit_pos, nb);
+                bit_pos += nb;
+                if (c < cnt) {
+                    const uint32_t f_bits = (0x3F800000u | (u << 2)) + iadd[c];
+                    const float delta = std::fmaf(std::bit_cast<float>(f_bits), scale[c], bias[c]);
+                    dst_v[c] = std::fmaf(delta, weight, dst_v[c]);
+                }
             }
         }
     }
@@ -1890,19 +1998,14 @@ bool handle_op34(EdgeHleContext& ctx, EdgeWorkspace* ws, const uint8_t* cmd) noe
         }
     };
 
-    if (flags & 1u) {
-        float* norm_tbl = get_or_alloc_table(2u);
-        if (!norm_tbl) {
-            return false;
-        }
-        std::memset(norm_tbl, 0, nv_alloc * 16u);
-
+    auto accum_normals = [&](float* norm_tbl, const uint16_t* idxs, uint32_t tot_t, uint32_t rl_t, float wt) noexcept -> bool {
+        if (wt == 0.0f) return true;
         for (uint32_t pass = 0; pass < 2u; ++pass) {
-            const uint32_t t0 = (pass == 0u) ? 0u : real_tris;
-            const uint32_t t1 = (pass == 0u) ? real_tris : total_tris;
+            const uint32_t t0 = (pass == 0u) ? 0u : rl_t;
+            const uint32_t t1 = (pass == 0u) ? rl_t : tot_t;
             const uint32_t vcnt = (pass == 0u) ? 3u : 1u;
             for (uint32_t t = t0; t < t1; ++t) {
-                const uint16_t* tri = ws->indices + t * 4u;
+                const uint16_t* tri = idxs + t * 4u;
                 const uint32_t i0 = tri[0], i1 = tri[1], i2 = tri[2];
                 if (i0 >= nv || i1 >= nv || i2 >= nv) {
                     return false;
@@ -1912,9 +2015,9 @@ bool handle_op34(EdgeHleContext& ctx, EdgeWorkspace* ws, const uint8_t* cmd) noe
                 const float* p2 = pos + i2 * 4u;
                 const float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
                 const float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
-                const float nx = e1y * e2z - e1z * e2y;
-                const float ny = e1z * e2x - e1x * e2z;
-                const float nz = e1x * e2y - e1y * e2x;
+                const float nx = (e1y * e2z - e1z * e2y) * wt;
+                const float ny = (e1z * e2x - e1x * e2z) * wt;
+                const float nz = (e1x * e2y - e1y * e2x) * wt;
                 for (uint32_t k = 0; k < vcnt; ++k) {
                     float* d = norm_tbl + static_cast<uint32_t>(tri[k]) * 4u;
                     d[0] += nx;
@@ -1922,6 +2025,18 @@ bool handle_op34(EdgeHleContext& ctx, EdgeWorkspace* ws, const uint8_t* cmd) noe
                     d[2] += nz;
                 }
             }
+        }
+        return true;
+    };
+
+    if (flags & 1u) {
+        float* norm_tbl = get_or_alloc_table(2u);
+        if (!norm_tbl) {
+            return false;
+        }
+        std::memset(norm_tbl, 0, nv_alloc * 16u);
+        if (!accum_normals(norm_tbl, ws->indices, total_tris, real_tris, 1.0f)) {
+            return false;
         }
         normalize_vec3_table(norm_tbl, nv);
     }
@@ -1938,58 +2053,66 @@ bool handle_op34(EdgeHleContext& ctx, EdgeWorkspace* ws, const uint8_t* cmd) noe
         }
         std::memset(tan_tbl, 0, nv_alloc * 16u);
 
-        for (uint32_t pass = 0; pass < 2u; ++pass) {
-            const uint32_t t0 = (pass == 0u) ? 0u : real_tris;
-            const uint32_t t1 = (pass == 0u) ? real_tris : total_tris;
-            const uint32_t vcnt = (pass == 0u) ? 3u : 1u;
-            for (uint32_t t = t0; t < t1; ++t) {
-                const uint16_t* tri = ws->indices + t * 4u;
-                const uint32_t i0 = tri[0], i1 = tri[1], i2 = tri[2];
-                if (i0 >= nv || i1 >= nv || i2 >= nv) {
-                    return false;
-                }
-                const float* p0 = pos + i0 * 4u;
-                const float* p1 = pos + i1 * 4u;
-                const float* p2 = pos + i2 * 4u;
-                const float* u0 = uv_tbl + i0 * 4u;
-                const float* u1 = uv_tbl + i1 * 4u;
-                const float* u2 = uv_tbl + i2 * 4u;
+        auto accum_tangents = [&](const uint16_t* idxs, uint32_t tot_t, uint32_t rl_t, float wt) noexcept -> bool {
+            if (wt == 0.0f) return true;
+            for (uint32_t pass = 0; pass < 2u; ++pass) {
+                const uint32_t t0 = (pass == 0u) ? 0u : rl_t;
+                const uint32_t t1 = (pass == 0u) ? rl_t : tot_t;
+                const uint32_t vcnt = (pass == 0u) ? 3u : 1u;
+                for (uint32_t t = t0; t < t1; ++t) {
+                    const uint16_t* tri = idxs + t * 4u;
+                    const uint32_t i0 = tri[0], i1 = tri[1], i2 = tri[2];
+                    if (i0 >= nv || i1 >= nv || i2 >= nv) {
+                        return false;
+                    }
+                    const float* p0 = pos + i0 * 4u;
+                    const float* p1 = pos + i1 * 4u;
+                    const float* p2 = pos + i2 * 4u;
+                    const float* u0 = uv_tbl + i0 * 4u;
+                    const float* u1 = uv_tbl + i1 * 4u;
+                    const float* u2 = uv_tbl + i2 * 4u;
 
-                const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
-                const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
-                const float du1 = u1[0] - u0[0], dv1 = u1[1] - u0[1];
-                const float du2 = u2[0] - u0[0], dv2 = u2[1] - u0[1];
+                    const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+                    const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+                    const float du1 = u1[0] - u0[0], dv1 = u1[1] - u0[1];
+                    const float du2 = u2[0] - u0[0], dv2 = u2[1] - u0[1];
 
-                const float cx = e1[1] * e2[2] - e1[2] * e2[1];
-                const float cy = e1[2] * e2[0] - e1[0] * e2[2];
-                const float cz = e1[0] * e2[1] - e1[1] * e2[0];
-                const float area = std::sqrtf(cx * cx + cy * cy + cz * cz);
-                const float det_uv = du1 * dv2 - dv1 * du2;
+                    const float cx = e1[1] * e2[2] - e1[2] * e2[1];
+                    const float cy = e1[2] * e2[0] - e1[0] * e2[2];
+                    const float cz = e1[0] * e2[1] - e1[1] * e2[0];
+                    const float area = std::sqrtf(cx * cx + cy * cy + cz * cz) * wt;
+                    const float det_uv = du1 * dv2 - dv1 * du2;
 
-                float tvec[3];
-                for (int k = 0; k < 3; ++k) {
-                    const float a = dv1 * e2[k] - dv2 * e1[k];
-                    const float bb = du2 * e1[k] - du1 * e2[k];
-                    const float nlen2 = det_uv * det_uv + a * a + bb * bb;
-                    if (nlen2 > 0.0f) {
-                        const float inv_nl = 1.0f / std::sqrtf(nlen2);
-                        const float c_det = det_uv * inv_nl;
-                        const float c_a = a * inv_nl;
-                        const float denom = (c_det == 0.0f) ? 1.0f : c_det;
-                        tvec[k] = (-c_a) / denom;
-                    } else {
-                        tvec[k] = 0.0f;
+                    float tvec[3];
+                    for (int k = 0; k < 3; ++k) {
+                        const float a = dv1 * e2[k] - dv2 * e1[k];
+                        const float bb = du2 * e1[k] - du1 * e2[k];
+                        const float nlen2 = det_uv * det_uv + a * a + bb * bb;
+                        if (nlen2 > 0.0f) {
+                            const float inv_nl = 1.0f / std::sqrtf(nlen2);
+                            const float c_det = det_uv * inv_nl;
+                            const float c_a = a * inv_nl;
+                            const float denom = (c_det == 0.0f) ? 1.0f : c_det;
+                            tvec[k] = (-c_a) / denom;
+                        } else {
+                            tvec[k] = 0.0f;
+                        }
+                    }
+
+                    for (uint32_t k = 0; k < vcnt; ++k) {
+                        float* d = tan_tbl + static_cast<uint32_t>(tri[k]) * 4u;
+                        d[0] += area * tvec[0];
+                        d[1] += area * tvec[1];
+                        d[2] += area * tvec[2];
+                        d[3] = 1.0f;
                     }
                 }
-
-                for (uint32_t k = 0; k < vcnt; ++k) {
-                    float* d = tan_tbl + static_cast<uint32_t>(tri[k]) * 4u;
-                    d[0] += area * tvec[0];
-                    d[1] += area * tvec[1];
-                    d[2] += area * tvec[2];
-                    d[3] = 1.0f;
-                }
             }
+            return true;
+        };
+
+        if (!accum_tangents(ws->indices, total_tris, real_tris, 1.0f)) {
+            return false;
         }
         normalize_vec3_table(tan_tbl, nv);
     }
@@ -2122,7 +2245,147 @@ bool handle_cull(EdgeHleContext& ctx, EdgeWorkspace* ws, bool is_compact_op38) n
     const bool flip_wind = (ctx.front_face != 0u);
 
     uint32_t kept = 0u;
-    for (uint32_t t = 0; t < num_tris; ++t) {
+    uint32_t t = 0u;
+    if (num_tris >= 8u) {
+        const __m256 v_sw = _mm256_set1_ps(sw);
+        const __m256 v_sh = _mm256_set1_ps(sh);
+        const __m256 v_zero_f = _mm256_setzero_ps();
+        const __m256i v_zero_i = _mm256_setzero_si256();
+        const __m256i v_one_i = _mm256_set1_epi32(1);
+        const __m256i v_clip_m = _mm256_set1_epi32(static_cast<int32_t>(clip_and_mask));
+        const __m256 v_abs_f = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+        const __m256 v_sign_f = _mm256_castsi256_ps(_mm256_set1_epi32(static_cast<int32_t>(0x80000000u)));
+        const __m256 v_eps_mul = _mm256_set1_ps(eps_mul);
+        const __m256 v_eps_add = _mm256_set1_ps(eps_add);
+        const __m256 v_two = _mm256_set1_ps(2.0f);
+        const __m256 v_subp = _mm256_set1_ps(0.03125f);
+        const __m256i v_mask_sub = _mm256_set1_epi32(mask_sub);
+
+        auto load_cull8 = [&](const uint16_t* ids, __m256& ox, __m256& oy, __m256i& of) noexcept {
+            const __m256 r04 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(cv + static_cast<uint32_t>(ids[0]) * 4u)), _mm_loadu_ps(cv + static_cast<uint32_t>(ids[4]) * 4u), 1);
+            const __m256 r15 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(cv + static_cast<uint32_t>(ids[1]) * 4u)), _mm_loadu_ps(cv + static_cast<uint32_t>(ids[5]) * 4u), 1);
+            const __m256 r26 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(cv + static_cast<uint32_t>(ids[2]) * 4u)), _mm_loadu_ps(cv + static_cast<uint32_t>(ids[6]) * 4u), 1);
+            const __m256 r37 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(cv + static_cast<uint32_t>(ids[3]) * 4u)), _mm_loadu_ps(cv + static_cast<uint32_t>(ids[7]) * 4u), 1);
+            const __m256 t0 = _mm256_unpacklo_ps(r04, r15);
+            const __m256 t1 = _mm256_unpackhi_ps(r04, r15);
+            const __m256 t2 = _mm256_unpacklo_ps(r26, r37);
+            const __m256 t3 = _mm256_unpackhi_ps(r26, r37);
+            ox = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(1, 0, 1, 0));
+            oy = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(3, 2, 3, 2));
+            of = _mm256_castps_si256(_mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(1, 0, 1, 0)));
+        };
+
+        for (; t + 8u <= num_tris; t += 8u) {
+            uint16_t ti0[8], ti1[8], ti2[8];
+            for (uint32_t k = 0; k < 8u; ++k) {
+                ti0[k] = idx[(t + k) * 4u + 0u];
+                ti1[k] = idx[(t + k) * 4u + 1u];
+                ti2[k] = idx[(t + k) * 4u + 2u];
+            }
+            __m256 x0, y0, x1, y1, x2, y2;
+            __m256i f0, f1, f2;
+            load_cull8(ti0, x0, y0, f0);
+            load_cull8(ti1, x1, y1, f1);
+            load_cull8(ti2, x2, y2, f2);
+
+            const __m256i f_and = _mm256_and_si256(f0, _mm256_and_si256(f1, f2));
+            __m256i v_surv = _mm256_cmpeq_epi32(_mm256_and_si256(f_and, v_clip_m), v_zero_i);
+
+            const __m256 min_x = _mm256_min_ps(x0, _mm256_min_ps(x1, x2));
+            const __m256 max_x = _mm256_max_ps(x0, _mm256_max_ps(x1, x2));
+            const __m256 min_y = _mm256_min_ps(y0, _mm256_min_ps(y1, y2));
+            const __m256 max_y = _mm256_max_ps(y0, _mm256_max_ps(y1, y2));
+
+            const __m256 out_frust = _mm256_or_ps(
+                _mm256_or_ps(_mm256_cmp_ps(max_x, v_zero_f, _CMP_LT_OQ), _mm256_cmp_ps(min_x, v_sw, _CMP_GT_OQ)),
+                _mm256_or_ps(_mm256_cmp_ps(max_y, v_zero_f, _CMP_LT_OQ), _mm256_cmp_ps(min_y, v_sh, _CMP_GT_OQ)));
+            v_surv = _mm256_andnot_si256(_mm256_castps_si256(out_frust), v_surv);
+
+            const __m256i f_or = _mm256_or_si256(f0, _mm256_or_si256(f1, f2));
+            const __m256i no_negw = _mm256_cmpeq_epi32(_mm256_and_si256(f_or, v_one_i), v_zero_i);
+
+            if (check_winding) {
+                const __m256 dx02 = _mm256_sub_ps(x0, x2);
+                const __m256 dy02 = _mm256_sub_ps(y0, y2);
+                const __m256 dx12 = _mm256_sub_ps(x1, x2);
+                const __m256 dy12 = _mm256_sub_ps(y1, y2);
+                const __m256 perim = _mm256_add_ps(
+                    _mm256_add_ps(_mm256_and_ps(dx02, v_abs_f), _mm256_and_ps(dx12, v_abs_f)),
+                    _mm256_add_ps(_mm256_and_ps(dy02, v_abs_f), _mm256_and_ps(dy12, v_abs_f)));
+                const __m256 eps = _mm256_fmadd_ps(perim, v_eps_mul, v_eps_add);
+                const __m256 neg_dy12 = _mm256_xor_ps(dy12, v_sign_f);
+                const __m256 det_plus_eps = _mm256_fmadd_ps(dx12, dy02, _mm256_fmadd_ps(neg_dy12, dx02, eps));
+                const __m256 signed_det = flip_wind ? _mm256_xor_ps(det_plus_eps, v_sign_f) : det_plus_eps;
+                const __m256 wind_rej = _mm256_or_ps(
+                    _mm256_cmp_ps(det_plus_eps, eps, _CMP_EQ_OQ),
+                    _mm256_cmp_ps(signed_det, v_zero_f, _CMP_LT_OQ));
+                v_surv = _mm256_andnot_si256(_mm256_and_si256(no_negw, _mm256_castps_si256(wind_rej)), v_surv);
+            }
+
+            if (!is_msaa4) {
+                const __m256i min_ix = _mm256_cvttps_epi32(_mm256_mul_ps(min_x, v_two));
+                const __m256i max_ix = _mm256_and_si256(_mm256_cvttps_epi32(_mm256_mul_ps(_mm256_add_ps(max_x, v_subp), v_two)), v_mask_sub);
+                const __m256i min_iy = _mm256_cvttps_epi32(_mm256_mul_ps(min_y, v_two));
+                const __m256i max_iy = _mm256_and_si256(_mm256_cvttps_epi32(_mm256_mul_ps(_mm256_add_ps(max_y, v_subp), v_two)), v_mask_sub);
+                const __m256i cov_ok = _mm256_and_si256(_mm256_cmpgt_epi32(max_ix, min_ix), _mm256_cmpgt_epi32(max_iy, min_iy));
+                const __m256i sub_rej = _mm256_andnot_si256(cov_ok, no_negw);
+                v_surv = _mm256_andnot_si256(sub_rej, v_surv);
+            }
+
+            uint32_t smask = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(v_surv)));
+            if (!smask) continue;
+
+            if (is_msaa4) {
+                alignas(32) float aminx[8], amaxx[8], aminy[8], amaxy[8];
+                alignas(32) int32_t af_or[8];
+                _mm256_store_ps(aminx, min_x);
+                _mm256_store_ps(amaxx, max_x);
+                _mm256_store_ps(aminy, min_y);
+                _mm256_store_ps(amaxy, max_y);
+                _mm256_store_si256(reinterpret_cast<__m256i*>(af_or), f_or);
+                while (smask) {
+                    const uint32_t lane = static_cast<uint32_t>(__builtin_ctz(smask));
+                    smask &= smask - 1u;
+                    bool keep = true;
+                    if ((af_or[lane] & 1) == 0) {
+                        const int fx0 = static_cast<int>(std::truncf(aminx[lane] * 4.0f));
+                        const int fx1 = static_cast<int>(std::truncf((amaxx[lane] + 0.03125f) * 4.0f));
+                        const int fy0 = static_cast<int>(std::truncf(aminy[lane] * 4.0f));
+                        const int fy1 = static_cast<int>(std::truncf((amaxy[lane] + 0.03125f) * 4.0f));
+                        if (fx0 >= fx1 || fy0 >= fy1) {
+                            keep = false;
+                        } else if ((fx0 >> 2) == (fx1 >> 2) && (fy0 >> 2) == (fy1 >> 2)) {
+                            const uint32_t x_row = (kMsaa4SubpixelTable[0][fy0 & 3] >> ((fx0 & 3) * 8)) & 0xFFu;
+                            const uint32_t cov_ok = (static_cast<uint32_t>(fx1) > (x_row & 3u) + static_cast<uint32_t>(fx0 & ~3));
+                            if (!cov_ok && (kMsaa4SubpixelTable[(fy0 & 3) * 4 + (fy1 & 3)][fx0 & 3] == 0xFFFFFFFFu)) {
+                                keep = false;
+                            }
+                        }
+                    }
+                    if (keep) {
+                        const uint16_t i0 = ti0[lane], i1 = ti1[lane], i2 = ti2[lane];
+                        idx[kept * 4u + 0u] = i0;
+                        idx[kept * 4u + 1u] = i1;
+                        idx[kept * 4u + 2u] = i2;
+                        idx[kept * 4u + 3u] = i0;
+                        kept++;
+                    }
+                }
+            } else {
+                while (smask) {
+                    const uint32_t lane = static_cast<uint32_t>(__builtin_ctz(smask));
+                    smask &= smask - 1u;
+                    const uint16_t i0 = ti0[lane], i1 = ti1[lane], i2 = ti2[lane];
+                    idx[kept * 4u + 0u] = i0;
+                    idx[kept * 4u + 1u] = i1;
+                    idx[kept * 4u + 2u] = i2;
+                    idx[kept * 4u + 3u] = i0;
+                    kept++;
+                }
+            }
+        }
+    }
+    for (; t < num_tris; ++t) {
         const uint16_t i0 = idx[t * 4u + 0u];
         const uint16_t i1 = idx[t * 4u + 1u];
         const uint16_t i2 = idx[t * 4u + 2u];
@@ -2457,12 +2720,32 @@ EdgeJobStatus handle_op42(EdgeHleContext& ctx, EdgeWorkspace* ws, const EdgeHost
                 _mm256_store_si256(reinterpret_cast<__m256i*>(hz), avx_f32_to_f16_spu(fz));
                 _mm256_store_si256(reinterpret_cast<__m256i*>(hw), avx_f32_to_f16_spu(fw));
                 const uint32_t rem = (v + 8u <= nv) ? 8u : (nv - v);
-                for (uint32_t l = 0; l < rem; ++l) {
-                    uint8_t* p = attr_dst + (v + l) * stride;
-                    if (cnt > 0u) wr_be16(p + 0, static_cast<uint16_t>(hx[l]));
-                    if (cnt > 1u) wr_be16(p + 2, static_cast<uint16_t>(hy[l]));
-                    if (cnt > 2u) wr_be16(p + 4, static_cast<uint16_t>(hz[l]));
-                    if (cnt > 3u) wr_be16(p + 6, static_cast<uint16_t>(hw[l]));
+                if (cnt == 4u) {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        wr_be16(p + 0, static_cast<uint16_t>(hx[l]));
+                        wr_be16(p + 2, static_cast<uint16_t>(hy[l]));
+                        wr_be16(p + 4, static_cast<uint16_t>(hz[l]));
+                        wr_be16(p + 6, static_cast<uint16_t>(hw[l]));
+                    }
+                } else if (cnt == 3u) {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        wr_be16(p + 0, static_cast<uint16_t>(hx[l]));
+                        wr_be16(p + 2, static_cast<uint16_t>(hy[l]));
+                        wr_be16(p + 4, static_cast<uint16_t>(hz[l]));
+                    }
+                } else if (cnt == 2u) {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        wr_be16(p + 0, static_cast<uint16_t>(hx[l]));
+                        wr_be16(p + 2, static_cast<uint16_t>(hy[l]));
+                    }
+                } else {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        if (cnt > 0u) wr_be16(p + 0, static_cast<uint16_t>(hx[l]));
+                    }
                 }
             }
             break;
@@ -2489,12 +2772,32 @@ EdgeJobStatus handle_op42(EdgeHleContext& ctx, EdgeWorkspace* ws, const EdgeHost
                 _mm256_store_si256(reinterpret_cast<__m256i*>(oz), iz);
                 _mm256_store_si256(reinterpret_cast<__m256i*>(ow), iw);
                 const uint32_t rem = (v + 8u <= nv) ? 8u : (nv - v);
-                for (uint32_t l = 0; l < rem; ++l) {
-                    uint8_t* p = attr_dst + (v + l) * stride;
-                    if (cnt > 0u) wr_be16(p + 0, static_cast<uint16_t>(ox[l]));
-                    if (cnt > 1u) wr_be16(p + 2, static_cast<uint16_t>(oy[l]));
-                    if (cnt > 2u) wr_be16(p + 4, static_cast<uint16_t>(oz[l]));
-                    if (cnt > 3u) wr_be16(p + 6, static_cast<uint16_t>(ow[l]));
+                if (cnt == 4u) {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        wr_be16(p + 0, static_cast<uint16_t>(ox[l]));
+                        wr_be16(p + 2, static_cast<uint16_t>(oy[l]));
+                        wr_be16(p + 4, static_cast<uint16_t>(oz[l]));
+                        wr_be16(p + 6, static_cast<uint16_t>(ow[l]));
+                    }
+                } else if (cnt == 3u) {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        wr_be16(p + 0, static_cast<uint16_t>(ox[l]));
+                        wr_be16(p + 2, static_cast<uint16_t>(oy[l]));
+                        wr_be16(p + 4, static_cast<uint16_t>(oz[l]));
+                    }
+                } else if (cnt == 2u) {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        wr_be16(p + 0, static_cast<uint16_t>(ox[l]));
+                        wr_be16(p + 2, static_cast<uint16_t>(oy[l]));
+                    }
+                } else {
+                    for (uint32_t l = 0; l < rem; ++l) {
+                        uint8_t* p = attr_dst + (v + l) * stride;
+                        if (cnt > 0u) wr_be16(p + 0, static_cast<uint16_t>(ox[l]));
+                    }
                 }
             }
             break;
@@ -2729,6 +3032,1235 @@ bool edge_hle_can_handle(uint64_t opcode_mask) {
     return (opcode_mask != 0ULL) && ((opcode_mask & ~EDGE_HLE_PHASE3_OPCODE_MASK) == 0ULL);
 }
 
+/* Zero-readback GPU Edge Geometry fast path for eligible rigid jobs. */
+constexpr uint64_t kGpuEdgeAllowedMask =
+    (1ULL << 0)  | (1ULL << 4)  | (1ULL << 5)  | (1ULL << 7)  |
+    (1ULL << 8)  | (1ULL << 9)  | (1ULL << 10) | (1ULL << 12) |
+    (1ULL << 14) | (1ULL << 15) | (1ULL << 19) | (1ULL << 31) |
+    (1ULL << 37) | (1ULL << 38) | (1ULL << 39) | (1ULL << 42);
+constexpr uint64_t kGpuEdgeRequiredMask =
+    (1ULL << 0)  | (1ULL << 4)  | (1ULL << 7)  | (1ULL << 8)  |
+    (1ULL << 12) | (1ULL << 39) | (1ULL << 42);
+
+static std::atomic<uint64_t> g_aabb_no_cull{0};
+static std::atomic<uint64_t> g_aabb_no_pos{0};
+static std::atomic<uint64_t> g_aabb_op9_ok{0};
+static std::atomic<uint64_t> g_aabb_op9_skip{0};
+static std::atomic<uint64_t> g_aabb_bad_q{0};
+static std::atomic<uint64_t> g_aabb_straddle_w{0};
+static std::atomic<uint64_t> g_aabb_inside{0};
+static std::atomic<uint64_t> g_aabb_cul_tris0{0};
+static std::atomic<uint64_t> g_aabb_cul_w{0};
+static std::atomic<uint64_t> g_aabb_cul_z{0};
+static std::atomic<uint64_t> g_aabb_cul_xy{0};
+static std::atomic<uint32_t> g_aabb_sample_logs{0};
+
+static bool gpu_edge_aabb_enabled() noexcept {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = std::getenv("EDGE_GPU_AABB");
+        v = (e && e[0] == '0' && e[1] == '\0') ? 0 : 1;
+    }
+    return v != 0;
+}
+
+static bool gpu_edge_skin_enabled() noexcept {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = std::getenv("EDGE_GPU_SKIN");
+        v = (e && e[0] == '0' && e[1] == '\0') ? 0 : 1;
+    }
+    return v != 0;
+}
+
+static bool gpu_edge_aabb_stats_enabled() noexcept {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = std::getenv("EDGE_HLE_STATS");
+        v = (e && e[0] != '\0' && !(e[0] == '0' && e[1] == '\0')) ? 1 : 0;
+    }
+    return v != 0;
+}
+
+static bool edge_aabb_frustum_culled(const EdgeGpuJobDesc& desc, bool no_clip,
+                                     const uint8_t* pos_op9_ptr, bool log_samples) noexcept {
+    if (desc.has_cull == 0u) {
+        g_aabb_no_cull.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (desc.pos_in_idx == 0xFFFFFFFFu) {
+        g_aabb_no_pos.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const EdgeGpuInAttrDesc& ia = desc.in_attrs[desc.pos_in_idx];
+
+    float pmin[3]{}, pmax[3]{};
+    auto log_sample = [&](const char* reason, float min_tw, float max_tw) noexcept {
+        if (!log_samples) return;
+        const uint32_t n = g_aabb_sample_logs.fetch_add(1, std::memory_order_relaxed);
+        if (n < 8u) {
+            std::fprintf(stderr,
+                "[edge-aabb-sample] reason=%s op10=%u fmt=%u nv=%u nt=%u bits=(%u,%u,%u) ib=(0x%X,0x%X,0x%X) "
+                "sc=(%.3g,%.3g,%.3g) ofs=(%.3g,%.3g,%.3g) pmin=(%.2f,%.2f,%.2f) pmax=(%.2f,%.2f,%.2f) "
+                "tw=[%.2f,%.2f] sw=%.0f sh=%.0f no_clip=%u\n",
+                reason, ia.is_op10, ia.op9_fmt, desc.num_verts, desc.num_tris,
+                ia.bits[0], ia.bits[1], ia.bits[2],
+                ia.ibias[0], ia.ibias[1], ia.ibias[2],
+                ia.scale[0], ia.scale[1], ia.scale[2],
+                ia.offset[0], ia.offset[1], ia.offset[2],
+                pmin[0], pmin[1], pmin[2], pmax[0], pmax[1], pmax[2],
+                min_tw, max_tw, desc.sw, desc.sh, no_clip ? 1u : 0u);
+        }
+    };
+
+    if (ia.is_op10 != 0u) {
+        for (int k = 0; k < 3; ++k) {
+            if (ia.bits[k] > 21u) {
+                g_aabb_bad_q.fetch_add(1, std::memory_order_relaxed);
+                log_sample("bad_bits", 0.0f, 0.0f);
+                return false;
+            }
+            const uint32_t max_ri = (ia.stride_bits == 0u || ia.bits[k] == 0u) ? 0u : ((1u << ia.bits[k]) - 1u);
+            const uint32_t fi_lo = 0x3F800000u + ia.ibias[k];
+            const uint32_t fi_hi = (0x3F800000u | (max_ri << 2)) + ia.ibias[k];
+            if (fi_lo > fi_hi || ((fi_lo ^ fi_hi) & 0x80000000u) != 0u ||
+                (fi_lo & 0x7F800000u) >= 0x7F800000u || (fi_hi & 0x7F800000u) >= 0x7F800000u) {
+                g_aabb_bad_q.fetch_add(1, std::memory_order_relaxed);
+                log_sample("bad_q", 0.0f, 0.0f);
+                return false;
+            }
+            const float f0 = std::bit_cast<float>(fi_lo);
+            const float f1 = std::bit_cast<float>(fi_hi);
+            const float a = std::fmaf(f0, ia.scale[k], ia.offset[k]);
+            const float b = std::fmaf(f1, ia.scale[k], ia.offset[k]);
+            if (!std::isfinite(a) || !std::isfinite(b)) {
+                g_aabb_bad_q.fetch_add(1, std::memory_order_relaxed);
+                log_sample("nonfinite_q", 0.0f, 0.0f);
+                return false;
+            }
+            pmin[k] = std::min(a, b);
+            pmax[k] = std::max(a, b);
+        }
+    } else {
+        if (!pos_op9_ptr || ia.op9_cnt < 3u || desc.num_verts == 0u || desc.num_verts > 1024u ||
+            (ia.op9_fmt != 0u && ia.op9_fmt != 1u && ia.op9_fmt != 2u && ia.op9_fmt != 3u)) {
+            g_aabb_op9_skip.fetch_add(1, std::memory_order_relaxed);
+            log_sample("op9_skip", 0.0f, 0.0f);
+            return false;
+        }
+        pmin[0] = pmin[1] = pmin[2] = FLT_MAX;
+        pmax[0] = pmax[1] = pmax[2] = -FLT_MAX;
+        for (uint32_t v = 0; v < desc.num_verts; ++v) {
+            const uint8_t* p = pos_op9_ptr + v * ia.op9_stride + ia.op9_off;
+            float xyz[3];
+            for (int k = 0; k < 3; ++k) {
+                switch (ia.op9_fmt) {
+                case 0u: xyz[k] = rd_be_f32(p + k * 4u); break;
+                case 1u: xyz[k] = f16_to_f32(rd_be16(p + k * 2u)); break;
+                case 2u: xyz[k] = static_cast<float>(static_cast<int16_t>(rd_be16(p + k * 2u))) / 32767.0f; break;
+                default: xyz[k] = static_cast<float>(static_cast<int16_t>(rd_be16(p + k * 2u))); break;
+                }
+                if (xyz[k] < pmin[k]) pmin[k] = xyz[k];
+                if (xyz[k] > pmax[k]) pmax[k] = xyz[k];
+            }
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (!std::isfinite(pmin[k]) || !std::isfinite(pmax[k])) {
+                g_aabb_op9_skip.fetch_add(1, std::memory_order_relaxed);
+                log_sample("op9_nonfinite", 0.0f, 0.0f);
+                return false;
+            }
+        }
+        g_aabb_op9_ok.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    auto min_dot = [&](float a, float b, float c, float d) noexcept -> float {
+        return d + (a >= 0.0f ? a * pmin[0] : a * pmax[0])
+                 + (b >= 0.0f ? b * pmin[1] : b * pmax[1])
+                 + (c >= 0.0f ? c * pmin[2] : c * pmax[2]);
+    };
+    auto max_dot = [&](float a, float b, float c, float d) noexcept -> float {
+        return d + (a >= 0.0f ? a * pmax[0] : a * pmin[0])
+                 + (b >= 0.0f ? b * pmax[1] : b * pmin[1])
+                 + (c >= 0.0f ? c * pmax[2] : c * pmin[2]);
+    };
+
+    const float* r0 = desc.r0;
+    const float* r1 = desc.r1;
+    const float* r2 = desc.r2;
+    const float* r3 = desc.r3;
+
+    /* 1. Behind camera (tw < 0 for entire AABB). */
+    const float max_tw = max_dot(r3[0], r3[1], r3[2], r3[3]);
+    const float min_tw = min_dot(r3[0], r3[1], r3[2], r3[3]);
+    if (max_tw < -1e-4f) {
+        g_aabb_cul_w.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
+    /* 2. Near/Far Z clip (only when !no_clip). */
+    if (!no_clip) {
+        if (min_dot(r2[0] - r3[0], r2[1] - r3[1], r2[2] - r3[2], r2[3] - r3[3]) > 1e-4f &&
+            min_dot(r2[0] + r3[0], r2[1] + r3[1], r2[2] + r3[2], r2[3] + r3[3]) > 1e-4f) {
+            g_aabb_cul_z.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        if (max_dot(r2[0] + r3[0], r2[1] + r3[1], r2[2] + r3[2], r2[3] + r3[3]) < -1e-4f &&
+            max_dot(r2[0] - r3[0], r2[1] - r3[1], r2[2] - r3[2], r2[3] - r3[3]) < -1e-4f) {
+            g_aabb_cul_z.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    }
+
+    /* 3. Screen-space X/Y frustum (only when entire AABB is strictly in front of camera). */
+    if (min_tw > 1e-4f && desc.sw > 0.0f && desc.sh > 0.0f) {
+        /* Left: sx < -1.0f => tx + tw < 0 */
+        if (max_dot(r0[0] + r3[0], r0[1] + r3[1], r0[2] + r3[2], r0[3] + r3[3]) < 0.0f) {
+            g_aabb_cul_xy.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        /* Right: sx > sw + 1.0f => tx - (sw + 1.0f) * tw > 0 */
+        const float kx = desc.sw + 1.0f;
+        if (min_dot(r0[0] - kx * r3[0], r0[1] - kx * r3[1], r0[2] - kx * r3[2], r0[3] - kx * r3[3]) > 0.0f) {
+            g_aabb_cul_xy.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        /* Top: sy < -1.0f => ty + tw < 0 */
+        if (max_dot(r1[0] + r3[0], r1[1] + r3[1], r1[2] + r3[2], r1[3] + r3[3]) < 0.0f) {
+            g_aabb_cul_xy.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        /* Bottom: sy > sh + 1.0f => ty - (sh + 1.0f) * tw > 0 */
+        const float ky = desc.sh + 1.0f;
+        if (min_dot(r1[0] - ky * r3[0], r1[1] - ky * r3[1], r1[2] - ky * r3[2], r1[3] - ky * r3[3]) > 0.0f) {
+            g_aabb_cul_xy.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    }
+
+    if (min_tw <= 1e-4f) {
+        g_aabb_straddle_w.fetch_add(1, std::memory_order_relaxed);
+        log_sample("strad_w", min_tw, max_tw);
+    } else {
+        g_aabb_inside.fetch_add(1, std::memory_order_relaxed);
+        log_sample("inside", min_tw, max_tw);
+    }
+    return false;
+}
+
+bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
+                          EdgeWorkspace* ws, uint64_t mask,
+                          EdgeJobResult* out_res) noexcept {
+    const uint64_t allowed_mask = gpu_edge_skin_enabled() ? (EDGE_HLE_PHASE3_OPCODE_MASK & ~(1ULL << 34)) : kGpuEdgeAllowedMask;
+    if ((mask & ~allowed_mask) != 0ULL) return false;
+    if ((mask & kGpuEdgeRequiredMask) != kGpuEdgeRequiredMask) return false;
+    if (!rsx_d3d12_edge_gpu_is_ready()) return false;
+
+    const uint32_t bc_end_raw = rd_be16(job->input_buf);
+    const uint32_t main_limit = (bc_end_raw >= 4u && bc_end_raw <= job->input_size) ? bc_end_raw : job->input_size;
+
+    EdgeGpuJobDesc desc{};
+    desc.pos_in_idx = 0xFFFFFFFFu;
+    desc.norm_in_idx = 0xFFFFFFFFu;
+    desc.tan_in_idx = 0xFFFFFFFFu;
+    EdgeGpuChunk chunks[EDGE_GPU_MAX_CHUNKS]{};
+    uint32_t nchunks = 0u;
+    uint32_t packed_off = 0u;
+    uint8_t  in_aid[EDGE_GPU_MAX_IN_ATTRS]{};
+    uint32_t num_in = 0u;
+    uint32_t num_out = 0u;
+
+    uint8_t* const stage_buf = ws->uniform_pool;
+    constexpr uint32_t stage_cap = static_cast<uint32_t>(sizeof(ws->uniform_pool));
+    uint32_t stage_used = 0u;
+    auto stage_alloc = [&](uint32_t bytes, uint32_t align) noexcept -> uint32_t {
+        const uint32_t mask_a = align - 1u;
+        const uint32_t off = (stage_used + mask_a) & ~mask_a;
+        if (off + bytes > stage_cap) return 0xFFFFFFFFu;
+        stage_used = off + bytes;
+        return off;
+    };
+
+    uint32_t ring_or_shared_ea = 0u, rsx_base_ea = 0u, vis_check_ea = 0u;
+    uint32_t jts_head_ea = 0u, jts_head_size = 0u, jts_tail_ea = 0u;
+    uint8_t  rsx_slot_ids[16]{};
+    bool     is_ring_mode = false;
+    uint32_t ring_start_ea = 0u, ring_end_ea = 0u, ring_current_ea = 0u, ring_label_ea = 0u;
+    bool     has_op4 = false, has_op7 = false, has_op8 = false, has_op12 = false;
+    bool     has_vp = false, has_local_mat = false, op5_disable_bf = false;
+    bool     has_cull_op = false, has_op31 = false, has_op46 = false;
+    bool     seen_skin = false, seen_op42 = false;
+    bool     has_morph_targets = false;
+    uint32_t morph_target_count = 0u;
+    float    morph_weight = 0.0f;
+    uint32_t lod_start_vert = 0u, lod_morph_count = 0u;
+    uint8_t  cull_mode = 0u, front_face = 0u, no_clip = 0u;
+    uint16_t s_left = 0u, s_right = 0u, s_top = 0u, s_bot = 0u;
+    float    mvp[16]{}, vpt[4]{}, local_mat[16]{};
+    uint32_t sd0_size = 0u, sd1_size = 0u;
+    uint32_t num_verts = 0u, num_tris = 0u;
+    uint32_t stream_map[8];
+    for (int i = 0; i < 8; ++i) stream_map[i] = 0xFFFFFFFFu;
+    uint32_t num_streams = 0u;
+    uint32_t vb_cursor = 0u;
+    uint32_t op_count = 0u;
+    bool     op42_streams[8]{};
+    const uint8_t* pos_op9_ptr = nullptr;
+
+    /* Blendshape state (op26..op29) */
+    bool     has_blend_buf = false;
+    uint32_t bs_sd_size = 0u;
+    uint32_t cur_bs_runs_off = 0u;
+    uint32_t cur_bs_num_runs = 0u;
+    uint32_t cur_bs_vert_count = 0u;
+    EdgeGpuBsOpDesc bs_ops[EDGE_GPU_MAX_BS_OPS]{};
+    uint32_t num_bs_ops = 0u;
+    uint32_t bs_attr_mask = 0u;
+    auto ensure_gpu_blend_buf = [&]() noexcept {
+        if (!has_blend_buf) {
+            const uint32_t init_copy = std::min(job->input_size, EDGE_HLE_BLEND_BUF_SIZE);
+            std::memcpy(ws->blend_buf, job->input_buf, init_copy);
+            if (init_copy < sizeof(ws->blend_buf)) {
+                std::memset(ws->blend_buf + init_copy, 0, sizeof(ws->blend_buf) - init_copy);
+            }
+            has_blend_buf = true;
+        }
+    };
+
+    /* Skinning state (op24, op25, op33) */
+    bool           has_skin_streams = false;
+    bool           skin_is_dq = false;
+    const uint8_t* skin_s0_ptr = nullptr;
+    uint32_t       skin_s0_sz = 0u;
+    const uint8_t* skin_s1_ptr = nullptr;
+    uint32_t       skin_s1_sz = 0u, skin_s1_cnt = 0u;
+    const uint8_t* skin_s2_ptr = nullptr;
+    uint32_t       skin_s2_sz = 0u, skin_s2_cnt = 0u;
+    const uint8_t* skin_s3_ptr = nullptr;
+    uint32_t       skin_s3_cnt = 0u;
+    uint32_t       skin_mat_count = 0u;
+
+    /* Bytecode subroutine state (op1, op2, op3) */
+    bool     in_blend = false;
+    uint32_t call_depth = 0u;
+    uint32_t ret_pos[2]{};
+    bool     ret_in_blend[2]{};
+    uint32_t pos = 2u;
+    bool     done_scan = false;
+
+    while (!done_scan && op_count < 4096u) {
+        const uint8_t* cur_buf = in_blend ? ws->blend_buf : job->input_buf;
+        const uint32_t cur_limit = in_blend ? EDGE_HLE_BLEND_BUF_SIZE : main_limit;
+        if (pos + 2u > cur_limit) break;
+        const uint8_t* cmd = cur_buf + pos;
+        const uint8_t op = cmd[0];
+        if (op >= EDGE_HLE_NUM_OPCODES || kOpcodeLenHw[op] == 0u) return false;
+        const uint32_t len_bytes = static_cast<uint32_t>(kOpcodeLenHw[op]) * 2u;
+        if (pos + len_bytes > cur_limit) return false;
+        pos += len_bytes;
+        ++op_count;
+
+        switch (op) {
+        case 1u:
+            ensure_gpu_blend_buf();
+            pos = rd_be16(cmd + 2);
+            in_blend = true;
+            break;
+        case 2u:
+            if (call_depth >= 2u) return false;
+            ensure_gpu_blend_buf();
+            ret_pos[call_depth] = pos;
+            ret_in_blend[call_depth] = in_blend;
+            ++call_depth;
+            pos = rd_be16(cmd + 2);
+            in_blend = true;
+            break;
+        case 3u:
+            if (call_depth == 0u) return false;
+            --call_depth;
+            pos = ret_pos[call_depth];
+            in_blend = ret_in_blend[call_depth];
+            break;
+        case 4u: {
+            const uint32_t off = rd_be16(cmd + 2);
+            if (off + 144u > job->input_size) return false;
+            const uint8_t* oi = job->input_buf + off;
+            std::memcpy(rsx_slot_ids, oi + 0x00, 16);
+            ring_or_shared_ea = rd_be32(oi + 0x10);
+            rsx_base_ea = rd_be32(oi + 0x14);
+            vis_check_ea = rd_be32(oi + 0x18);
+            jts_head_ea = rd_be32(oi + 0x20);
+            jts_head_size = rd_be32(oi + 0x24);
+            jts_tail_ea = rd_be32(oi + 0x28);
+            is_ring_mode = (jts_tail_ea != 0u);
+            if (jts_head_ea == 0u || jts_head_size < 16u || jts_head_size > 256u) return false;
+            if (is_ring_mode) {
+                uint8_t ring_be[16]{};
+                if (!ops->read_ea(ops->user, ring_or_shared_ea + job->spu_id * 16u, ring_be, 16u))
+                    return false;
+                ring_start_ea   = rd_be32(ring_be + 0);
+                ring_end_ea     = rd_be32(ring_be + 4);
+                ring_current_ea = rd_be32(ring_be + 8);
+                ring_label_ea   = rd_be32(ring_be + 12);
+            }
+            if (vis_check_ea != 0u) {
+                uint8_t vis_be[4]{};
+                if (!ops->read_ea(ops->user, vis_check_ea, vis_be, 4u)) return false;
+                const uint32_t vis_val = rd_be32(vis_be);
+                if (vis_val == 0xFFFFFFFFu) {
+                    out_res->status = EDGE_HLE_UNSUPPORTED_OPCODE;
+                    out_res->op_mask = mask;
+                    out_res->err_op = 4u;
+                    return true;
+                }
+                if (vis_val == 0u) {
+                    const uint8_t zeros[4]{};
+                    ops->write_rsx_patch(ops->user, jts_head_ea, zeros, 4u, false);
+                    out_res->status = EDGE_HLE_OCCLUDED;
+                    out_res->op_mask = mask;
+                    return true;
+                }
+            }
+            has_op4 = true;
+            break;
+        }
+        case 5u: {
+            const uint16_t off = rd_be16(cmd + 2);
+            if (off >= job->input_size) return false;
+            op5_disable_bf = (job->input_buf[off] != 0u);
+            break;
+        }
+        case 7u: {
+            const uint16_t data_off = rd_be16(cmd + 2);
+            const uint16_t lod_idx  = rd_be16(cmd + 4);
+            const uint32_t entry_off = static_cast<uint32_t>(data_off) + static_cast<uint32_t>(lod_idx) * 8u;
+            if (entry_off + 8u > job->input_size) return false;
+            const uint8_t* entry = job->input_buf + entry_off;
+            lod_start_vert = rd_be16(entry + 0);
+            lod_morph_count = rd_be16(entry + 2);
+            num_verts = lod_start_vert + lod_morph_count;
+            if (num_verts == 0u || num_verts > EDGE_HLE_MAX_VERTS) return false;
+            has_op7 = true;
+            break;
+        }
+        case 8u: {
+            const uint16_t sd0_off = rd_be16(cmd + 2);
+            const uint16_t sd1_off = rd_be16(cmd + 4);
+            if (sd0_off + 2u > job->input_size) return false;
+            sd0_size = rd_be16(job->input_buf + sd0_off);
+            if (sd0_size > sizeof(ws->sd0) || sd0_off + sd0_size > job->input_size) return false;
+            std::memcpy(ws->sd0, job->input_buf + sd0_off, sd0_size);
+            if (sd0_size < sizeof(ws->sd0)) std::memset(ws->sd0 + sd0_size, 0, sizeof(ws->sd0) - sd0_size);
+            if (sd1_off == 0u) {
+                sd1_size = 0u;
+                std::memset(ws->sd1, 0, sizeof(ws->sd1));
+            } else {
+                if (sd1_off + 2u > job->input_size) return false;
+                sd1_size = rd_be16(job->input_buf + sd1_off);
+                if (sd1_size > sizeof(ws->sd1) || sd1_off + sd1_size > job->input_size) return false;
+                std::memcpy(ws->sd1, job->input_buf + sd1_off, sd1_size);
+                if (sd1_size < sizeof(ws->sd1)) std::memset(ws->sd1 + sd1_size, 0, sizeof(ws->sd1) - sd1_size);
+            }
+            has_op8 = true;
+            break;
+        }
+        case 9u: {
+            if (!has_op7 || !has_op8) return false;
+            const uint32_t s = static_cast<uint32_t>(cmd[1] >> 3) & 7u;
+            const uint32_t src_off = rd_be16(cmd + 2);
+            const uint16_t attr_mask = rd_be16(cmd + 4);
+            if (4u + s * 2u > sd0_size) return false;
+            const uint16_t s_off = rd_be16(ws->sd0 + 2u + s * 2u);
+            if (static_cast<uint32_t>(s_off) + 4u > sd0_size) return false;
+            const uint16_t n_attr = rd_be16(ws->sd0 + s_off);
+            const uint16_t stride = rd_be16(ws->sd0 + s_off + 2u);
+            if (static_cast<uint32_t>(s_off) + 4u + static_cast<uint32_t>(n_attr) * 4u > sd0_size) return false;
+            const uint32_t raw_bytes = num_verts * static_cast<uint32_t>(stride);
+            if (src_off + raw_bytes > job->input_size || nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+            const uint32_t chunk_off = packed_off;
+            chunks[nchunks++] = EdgeGpuChunk{job->input_buf + src_off, raw_bytes};
+            packed_off += (raw_bytes + 3u) & ~3u;
+            for (uint16_t ai = 0; ai < n_attr; ++ai) {
+                if ((attr_mask & (1u << ai)) == 0u) continue;
+                if (num_in >= EDGE_GPU_MAX_IN_ATTRS) return false;
+                const uint32_t w = rd_be32(ws->sd0 + s_off + 4u + ai * 4u);
+                const uint8_t aid = static_cast<uint8_t>((w >> 24) & 0xFFu);
+                const uint8_t fmt = static_cast<uint8_t>((w >> 20) & 0xFu);
+                const uint8_t cnt = static_cast<uint8_t>((w >> 16) & 0xFu);
+                if (fmt != 0u && fmt != 1u && fmt != 2u && fmt != 3u && fmt != 5u && fmt != 6u) return false;
+                EdgeGpuInAttrDesc& ia = desc.in_attrs[num_in];
+                ia.is_op10 = 0u;
+                ia.op9_fmt = fmt;
+                ia.op9_cnt = cnt;
+                ia.op9_stride = stride;
+                ia.op9_off = w & 0xFFu;
+                ia.src_off = chunk_off;
+                in_aid[num_in] = aid;
+                if (aid == 1u) { desc.pos_in_idx = num_in; pos_op9_ptr = job->input_buf + src_off; }
+                else if (aid == 2u) { desc.norm_in_idx = num_in; }
+                else if (aid == 3u) { desc.tan_in_idx = num_in; }
+                num_in++;
+            }
+            break;
+        }
+        case 10u: {
+            if (!has_op7 || !has_op8) return false;
+            const uint32_t aidx = static_cast<uint32_t>(cmd[1] >> 4) & 0xFu;
+            const uint32_t src_off = rd_be16(cmd + 2);
+            const uint32_t desc_off = 8u + aidx * 8u;
+            if (desc_off + 8u > sd1_size || src_off > job->input_size) return false;
+            if (num_in >= EDGE_GPU_MAX_IN_ATTRS || nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+            const uint8_t* ad = ws->sd1 + desc_off;
+            const uint8_t aid = ad[0];
+            const uint8_t flags = static_cast<uint8_t>(ad[1] >> 4);
+            const uint8_t cnt = static_cast<uint8_t>(ad[1] & 0xFu);
+            const uint16_t qoff = rd_be16(ad + 2);
+            const uint8_t* qsrc = (flags & 4u) ? ws->sd1 : ws->sd0;
+            const uint32_t qlim = (flags & 4u) ? sizeof(ws->sd1) : sizeof(ws->sd0);
+            if (static_cast<uint32_t>(qoff) + ((flags & 2u) ? (cnt * 8u + 16u) : (cnt * 4u + 16u)) > qlim) return false;
+            const uint8_t* qb = qsrc + qoff;
+            EdgeGpuInAttrDesc& ia = desc.in_attrs[num_in];
+            ia.is_op10 = 1u;
+            for (int k = 0; k < 4; ++k) {
+                ia.bits[k]   = ad[4 + k];
+                ia.scale[k]  = rd_be_f32(qb + k * 4);
+                ia.offset[k] = rd_be_f32(qb + cnt * 4u + k * 4);
+                ia.ibias[k]  = (flags & 2u) ? rd_be32(qb + cnt * 8u + k * 4) : 0u;
+            }
+            ia.stride_bits = ia.bits[0] + ia.bits[1] + ia.bits[2] + ia.bits[3];
+            const uint32_t raw_bytes = (num_verts * ia.stride_bits + 7u) >> 3;
+            if (raw_bytes > 0u) {
+                if (src_off + raw_bytes > job->input_size) return false;
+                ia.src_off = packed_off;
+                chunks[nchunks++] = EdgeGpuChunk{job->input_buf + src_off, raw_bytes};
+                packed_off += (raw_bytes + 3u) & ~3u;
+            } else {
+                ia.src_off = 0u;
+            }
+            in_aid[num_in] = aid;
+            if (aid == 1u) desc.pos_in_idx = num_in;
+            else if (aid == 2u) desc.norm_in_idx = num_in;
+            else if (aid == 3u) desc.tan_in_idx = num_in;
+            num_in++;
+            break;
+        }
+        case 12u: {
+            const uint8_t mode = static_cast<uint8_t>(cmd[1] & 0xFu);
+            const uint16_t src_off = rd_be16(cmd + 2);
+            const uint16_t nt = rd_be16(cmd + 4);
+            const uint16_t extra = rd_be16(cmd + 6);
+            if (mode != 0u || extra > nt || nt > 16384u || src_off > job->input_size) return false;
+            const uint32_t draw_nt = static_cast<uint32_t>(nt) - static_cast<uint32_t>(extra);
+            if (nt > 0u) {
+                const uint32_t ib_bytes = static_cast<uint32_t>(nt) * 6u;
+                if (src_off + ib_bytes > job->input_size || nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+                desc.idx_src_off = packed_off;
+                chunks[nchunks++] = EdgeGpuChunk{job->input_buf + src_off, ib_bytes};
+                packed_off += (ib_bytes + 3u) & ~3u;
+            }
+            num_tris = draw_nt;
+            has_op12 = true;
+            break;
+        }
+        case 14u: {
+            const uint16_t vp_off = rd_be16(cmd + 2);
+            if (static_cast<uint32_t>(vp_off) + 0x60u > job->input_size) return false;
+            const uint8_t* vp = job->input_buf + vp_off;
+            cull_mode = vp[0]; front_face = vp[1]; no_clip = vp[2];
+            s_left = rd_be16(vp + 8); s_right = rd_be16(vp + 10);
+            s_top = rd_be16(vp + 12); s_bot = rd_be16(vp + 14);
+            for (int i = 0; i < 16; ++i) mvp[i] = rd_be_f32(vp + 16 + i * 4);
+            for (int i = 0; i < 4; ++i)  vpt[i] = rd_be_f32(vp + 0x50 + i * 4);
+            has_vp = true;
+            break;
+        }
+        case 15u: {
+            const uint16_t off = rd_be16(cmd + 2);
+            if (static_cast<uint32_t>(off) + 64u > job->input_size) return false;
+            for (int i = 0; i < 16; ++i) local_mat[i] = rd_be_f32(job->input_buf + off + i * 4);
+            has_local_mat = true;
+            break;
+        }
+        case 19u: {
+            const uint16_t off = rd_be16(cmd + 2);
+            if (static_cast<uint32_t>(off) + 4u <= job->input_size) {
+                morph_weight = rd_be_f32(job->input_buf + off);
+            }
+            break;
+        }
+        case 20u: {
+            const uint16_t src_off = rd_be16(cmd + 2);
+            const uint16_t cnt = rd_be16(cmd + 4);
+            if (cnt > EDGE_HLE_MAX_VERTS ||
+                static_cast<uint32_t>(src_off) + static_cast<uint32_t>(cnt) * 2u > job->input_size)
+                return false;
+            has_morph_targets = true;
+            morph_target_count = cnt;
+            break;
+        }
+        case 24u: {
+            const uint16_t off0 = rd_be16(cmd + 2);
+            const uint16_t sz0 = rd_be16(cmd + 4);
+            const uint16_t off1 = rd_be16(cmd + 6);
+            const uint16_t sz1 = rd_be16(cmd + 8);
+            const uint16_t off2 = rd_be16(cmd + 10);
+            const uint16_t sz2 = rd_be16(cmd + 12);
+            const uint16_t off3 = rd_be16(cmd + 14);
+            const uint16_t off3b = rd_be16(cmd + 16);
+            const uint16_t sz3 = rd_be16(cmd + 18);
+            if (off3b != 0u ||
+                static_cast<uint32_t>(off0) + sz0 > job->input_size ||
+                static_cast<uint32_t>(off1) + sz1 > job->input_size ||
+                static_cast<uint32_t>(off2) + sz2 > job->input_size ||
+                static_cast<uint32_t>(off3) + sz3 > job->input_size ||
+                static_cast<uint32_t>(sz0) + 1u > EDGE_HLE_MAX_SKIN_STREAM_BYTES ||
+                (sz1 >> 1) > EDGE_HLE_MAX_SKIN_STREAM_BYTES ||
+                (sz2 >> 1) > EDGE_HLE_MAX_SKIN_STREAM_BYTES ||
+                sz3 > EDGE_HLE_MAX_SKIN_S3_FLOATS)
+                return false;
+            skin_s0_ptr = job->input_buf + off0;
+            skin_s0_sz  = sz0;
+            skin_s1_ptr = job->input_buf + off1;
+            skin_s1_sz  = sz1;
+            skin_s1_cnt = sz1 >> 1;
+            skin_s2_ptr = job->input_buf + off2;
+            skin_s2_sz  = sz2;
+            skin_s2_cnt = sz2 >> 1;
+            skin_s3_ptr = job->input_buf + off3;
+            skin_s3_cnt = sz3;
+            has_skin_streams = true;
+            break;
+        }
+        case 25u: {
+            const uint8_t flags = cmd[1];
+            const uint16_t src_off = rd_be16(cmd + 2);
+            const uint16_t num_mats = rd_be16(cmd + 4);
+            const bool is_3x4 = (flags & 0x0Fu) != 0u;
+            const bool is_dq = (flags & 0x10u) != 0u;
+            const uint32_t stride_in = is_3x4 ? 48u : 64u;
+            if (num_mats > EDGE_HLE_MAX_SKIN_MATS ||
+                static_cast<uint32_t>(src_off) + static_cast<uint32_t>(num_mats) * stride_in > job->input_size)
+                return false;
+            const uint8_t* src = job->input_buf + src_off;
+            if (!is_3x4) {
+                for (uint32_t m = 0; m < num_mats; ++m) {
+                    const uint8_t* mp = src + m * 64u;
+                    float* dst = ws->skin_mats + m * 12u;
+                    for (uint32_t r = 0; r < 3u; ++r) {
+                        dst[r * 4u + 0u] = rd_be_f32(mp + 0u  + r * 4u);
+                        dst[r * 4u + 1u] = rd_be_f32(mp + 16u + r * 4u);
+                        dst[r * 4u + 2u] = rd_be_f32(mp + 32u + r * 4u);
+                        dst[r * 4u + 3u] = rd_be_f32(mp + 48u + r * 4u);
+                    }
+                }
+            } else {
+                for (uint32_t m = 0; m < num_mats; ++m) {
+                    const uint8_t* mp = src + m * 48u;
+                    float* dst = ws->skin_mats + m * 12u;
+                    for (uint32_t j = 0; j < 12u; ++j) {
+                        dst[j] = rd_be_f32(mp + j * 4u);
+                    }
+                }
+            }
+            if (is_dq) {
+                convert_skin_mats_to_dq(ws->skin_mats, num_mats);
+            }
+            skin_mat_count = num_mats;
+            skin_is_dq = is_dq;
+            break;
+        }
+        case 26u: {
+            if (!ops->read_dma_list) return false;
+            const uint16_t list_off = rd_be16(cmd + 2);
+            const uint16_t list_sz = rd_be16(cmd + 4);
+            const uint16_t dst_off = rd_be16(cmd + 6);
+            const uint8_t* list_src = in_blend ? ws->blend_buf : job->input_buf;
+            const uint32_t list_lim = in_blend ? EDGE_HLE_BLEND_BUF_SIZE : job->input_size;
+            if ((list_sz & 7u) != 0u || static_cast<uint32_t>(list_off) + list_sz > list_lim) return false;
+            const uint32_t count = list_sz >> 3;
+            if (count > 256u) return false;
+            EdgeDmaListEntry entries[256];
+            uint32_t valid_count = 0u;
+            uint32_t total_bytes = 0u;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t ctrl_sz = rd_be32(list_src + list_off + i * 8u);
+                const uint32_t ea = rd_be32(list_src + list_off + i * 8u + 4u);
+                const uint32_t sz = ctrl_sz & 0xFFFFu;
+                if (sz > 16384u) return false;
+                if (sz == 0u) continue;
+                entries[valid_count++] = EdgeDmaListEntry{sz, ea};
+                total_bytes += sz;
+            }
+            if (static_cast<uint32_t>(dst_off) + total_bytes > EDGE_HLE_BLEND_BUF_SIZE) return false;
+            ensure_gpu_blend_buf();
+            if (valid_count > 0u) {
+                if (!ops->read_dma_list(ops->user, entries, valid_count, ws->blend_buf + dst_off))
+                    return false;
+            }
+            break;
+        }
+        case 27u: {
+            if (!has_op7) return false;
+            const uint16_t src_off = rd_be16(cmd + 2);
+            const uint16_t num_runs = rd_be16(cmd + 4);
+            const uint8_t* src = has_blend_buf ? ws->blend_buf : job->input_buf;
+            const uint32_t src_lim = has_blend_buf ? EDGE_HLE_BLEND_BUF_SIZE : job->input_size;
+            if (static_cast<uint32_t>(src_off) + static_cast<uint32_t>(num_runs) * 2u > src_lim)
+                return false;
+            uint32_t prev_end = 0u;
+            uint32_t cum = 0u;
+            uint32_t valid_runs = 0u;
+            for (uint32_t r = 0; r < num_runs; ++r) {
+                const uint16_t w = rd_be16(src + src_off + r * 2u);
+                const uint32_t cnt = w & 63u;
+                if (cnt == 0u) continue;
+                const uint32_t start_v = (w >> 6) & 0x3FFu;
+                if (start_v < prev_end || start_v + cnt > num_verts || cum + cnt > EDGE_HLE_MAX_VERTS)
+                    return false;
+                prev_end = start_v + cnt;
+                cum += cnt;
+                ++valid_runs;
+            }
+            if (valid_runs > 0u) {
+                const uint32_t runs_stage_off = stage_alloc(valid_runs * 4u, 4u);
+                if (runs_stage_off == 0xFFFFFFFFu) return false;
+                auto* out_runs = reinterpret_cast<uint32_t*>(stage_buf + runs_stage_off);
+                uint32_t out_cum = 0u;
+                uint32_t out_i = 0u;
+                for (uint32_t r = 0; r < num_runs; ++r) {
+                    const uint16_t w = rd_be16(src + src_off + r * 2u);
+                    const uint32_t cnt = w & 63u;
+                    if (cnt == 0u) continue;
+                    const uint32_t start_v = (w >> 6) & 0x3FFu;
+                    out_runs[out_i++] = (start_v & 0xFFFu) | ((cnt & 0x3Fu) << 12) | ((out_cum & 0x3FFFu) << 18);
+                    out_cum += cnt;
+                }
+                cur_bs_runs_off = runs_stage_off;
+            } else {
+                cur_bs_runs_off = 0u;
+            }
+            cur_bs_num_runs = valid_runs;
+            cur_bs_vert_count = cum;
+            break;
+        }
+        case 28u: {
+            const uint16_t sd_off = rd_be16(cmd + 2);
+            const uint8_t* src = has_blend_buf ? ws->blend_buf : job->input_buf;
+            const uint32_t src_lim = has_blend_buf ? EDGE_HLE_BLEND_BUF_SIZE : job->input_size;
+            if (static_cast<uint32_t>(sd_off) + 2u > src_lim) return false;
+            const uint16_t len = rd_be16(src + sd_off);
+            if (len < 2u || len > EDGE_HLE_BS_SD_SIZE || static_cast<uint32_t>(sd_off) + len > src_lim)
+                return false;
+            std::memcpy(ws->bs_sd, src + sd_off, len);
+            bs_sd_size = len;
+            break;
+        }
+        case 29u: {
+            if (seen_skin || seen_op42) return false;
+            const int16_t w_raw = static_cast<int16_t>(rd_be16(cmd + 4));
+            const float weight = static_cast<float>(w_raw) * (1.0f / 4096.0f);
+            if (weight == 0.0f || cur_bs_vert_count == 0u) break;
+            const uint32_t entry_idx = cmd[1];
+            const uint32_t entry_off = 8u + entry_idx * 8u;
+            if (entry_off + 8u > bs_sd_size) return false;
+            const uint8_t* e = ws->bs_sd + entry_off;
+            const uint8_t aid = e[0];
+            const uint8_t cnt = e[1] & 0x0Fu;
+            const uint8_t flg = e[1] & 0xF0u;
+            const uint16_t qoff = rd_be16(e + 2);
+            const uint32_t bits[4] = {e[4], e[5], e[6], e[7]};
+            if (aid == 0u || cnt > 4u) return false;
+            if (cnt == 0u) break;
+            for (int c = 0; c < 4; ++c) {
+                if (bits[c] > 21u) return false;
+            }
+            uint32_t target_in = 0xFFFFFFFFu;
+            for (uint32_t ii = 0; ii < num_in; ++ii) {
+                if (in_aid[ii] == aid) { target_in = ii; break; }
+            }
+            if (target_in == 0xFFFFFFFFu) return false;
+            if (num_bs_ops >= EDGE_GPU_MAX_BS_OPS) return false;
+
+            const uint8_t* q_base = (flg & 0x40u) ? ws->bs_sd : ws->sd0;
+            const uint32_t q_lim = (flg & 0x40u) ? bs_sd_size : sd0_size;
+            const bool has_iadd = (flg & 0x20u) != 0u;
+            if (static_cast<uint32_t>(qoff) + static_cast<uint32_t>(cnt) * (has_iadd ? 12u : 8u) > q_lim)
+                return false;
+
+            EdgeGpuBsOpDesc& bo = bs_ops[num_bs_ops++];
+            std::memset(&bo, 0, sizeof(bo));
+            bo.in_idx = target_in;
+            bo.cnt = cnt;
+            bo.runs_off = cur_bs_runs_off;
+            bo.num_runs = cur_bs_num_runs;
+            bo.total_bits = bits[0] + bits[1] + bits[2] + bits[3];
+            bo.weight = weight;
+            bo.bits_packed = bits[0] | (bits[1] << 8) | (bits[2] << 16) | (bits[3] << 24);
+            for (uint8_t c = 0; c < cnt; ++c) {
+                bo.scale[c] = rd_be_f32(q_base + qoff + c * 4u);
+                bo.bias[c] = rd_be_f32(q_base + qoff + cnt * 4u + c * 4u);
+                bo.iadd[c] = has_iadd ? rd_be32(q_base + qoff + cnt * 8u + c * 4u) : 0u;
+            }
+
+            const uint8_t* src = has_blend_buf ? ws->blend_buf : job->input_buf;
+            const uint32_t src_lim = has_blend_buf ? EDGE_HLE_BLEND_BUF_SIZE : job->input_size;
+            const uint32_t data_off = rd_be16(cmd + 2);
+            const uint32_t needed_bytes = (cur_bs_vert_count * bo.total_bits + 7u) >> 3;
+            if (data_off + needed_bytes > src_lim) return false;
+            const uint32_t aligned_bytes = (needed_bytes + 3u) & ~3u;
+            if (aligned_bytes > 0u) {
+                const uint32_t d_stage_off = stage_alloc(aligned_bytes, 4u);
+                if (d_stage_off == 0xFFFFFFFFu) return false;
+                if (needed_bytes > 0u) {
+                    std::memcpy(stage_buf + d_stage_off, src + data_off, needed_bytes);
+                }
+                if (aligned_bytes > needed_bytes) {
+                    std::memset(stage_buf + d_stage_off + needed_bytes, 0, aligned_bytes - needed_bytes);
+                }
+                bo.data_off = d_stage_off;
+            } else {
+                bo.data_off = 0u;
+            }
+            bs_attr_mask |= (1u << target_in);
+            break;
+        }
+        case 30u:
+            break;
+        case 31u:
+            has_op31 = true;
+            break;
+        case 33u: {
+            if (!has_skin_streams || seen_skin || seen_op42 || desc.pos_in_idx == 0xFFFFFFFFu)
+                return false;
+            const uint8_t flags = cmd[1];
+            const uint8_t mode = static_cast<uint8_t>(flags & 7u);
+            const bool op33_dq = (flags & 0x10u) != 0u;
+            if (op33_dq != skin_is_dq) return false;
+            if (op33_dq) {
+                if (mode != 1u && mode != 7u) return false;
+                if (mode == 7u && (desc.norm_in_idx == 0xFFFFFFFFu || desc.tan_in_idx == 0xFFFFFFFFu))
+                    return false;
+            }
+            const uint32_t num_blocks = (num_verts + 3u) >> 2;
+            const uint32_t blocks_stage_off = stage_alloc(num_blocks * 4u, 4u);
+            if (blocks_stage_off == 0xFFFFFFFFu) return false;
+            auto* blocks = reinterpret_cast<uint32_t*>(stage_buf + blocks_stage_off);
+            uint32_t p0 = 0u, p1 = 0u, p2 = 0u, p3 = 0u, blk = 0u;
+            while (p0 < skin_s0_sz) {
+                const uint8_t b = skin_s0_ptr[p0++];
+                if (b == 0x08u) break;
+                if (blk >= num_blocks) return false;
+                if (b == 0x00u) {
+                    if (blk == 0u) return false;
+                    blocks[blk] = blocks[blk - 1u];
+                    blk++;
+                    continue;
+                }
+                if ((p1 > 0x7FFFu) || (p2 > 0x7FFFu) || ((p3 & 3u) != 0u) || ((p3 >> 2) > 0x7FFFu))
+                    return false;
+                uint32_t stype = 0u, ipos = 0u;
+                const uint32_t wpos = p3 >> 2;
+                switch (b) {
+                case 0x04u:
+                    if (p1 + 1u > skin_s1_cnt) return false;
+                    if ((static_cast<uint32_t>(rd_be16(skin_s1_ptr + p1 * 2u) & ~7u) / 48u) >= skin_mat_count)
+                        return false;
+                    stype = 0u; ipos = p1; p1 += 1u;
+                    break;
+                case 0x02u:
+                    if (p2 + 4u > skin_s2_cnt) return false;
+                    for (uint32_t k = 0; k < 4u; ++k) {
+                        if ((static_cast<uint32_t>(rd_be16(skin_s2_ptr + (p2 + k) * 2u) & ~7u) / 48u) >= skin_mat_count)
+                            return false;
+                    }
+                    stype = 1u; ipos = p2; p2 += 4u;
+                    break;
+                case 0x06u:
+                    stype = 2u; ipos = p1;
+                    for (;;) {
+                        if (p1 + 1u > skin_s1_cnt || p3 + 4u > skin_s3_cnt) return false;
+                        const uint16_t entry = rd_be16(skin_s1_ptr + p1 * 2u);
+                        if ((static_cast<uint32_t>(entry & ~7u) / 48u) >= skin_mat_count)
+                            return false;
+                        p1 += 1u; p3 += 4u;
+                        if ((entry & 4u) == 0u) break;
+                    }
+                    break;
+                case 0x0Au:
+                    stype = 3u; ipos = p2;
+                    for (;;) {
+                        if (p2 + 4u > skin_s2_cnt || p3 + 4u > skin_s3_cnt) return false;
+                        for (uint32_t k = 0; k < 4u; ++k) {
+                            if ((static_cast<uint32_t>(rd_be16(skin_s2_ptr + (p2 + k) * 2u) & ~7u) / 48u) >= skin_mat_count)
+                                return false;
+                        }
+                        const uint16_t cont = rd_be16(skin_s2_ptr + (p2 + 3u) * 2u) & 4u;
+                        p2 += 4u; p3 += 4u;
+                        if (cont == 0u) break;
+                    }
+                    break;
+                default:
+                    return false;
+                }
+                blocks[blk++] = stype | (ipos << 2) | (wpos << 17);
+            }
+            if (blk != num_blocks) return false;
+
+            const uint32_t mats_bytes = skin_mat_count * 48u;
+            const uint32_t mats_stage_off = stage_alloc(mats_bytes, 16u);
+            if (mats_stage_off == 0xFFFFFFFFu) return false;
+            if (mats_bytes > 0u) {
+                std::memcpy(stage_buf + mats_stage_off, ws->skin_mats, mats_bytes);
+            }
+
+            if (skin_s1_sz > 0u) {
+                if (nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+                desc.skin_s1_off = packed_off;
+                chunks[nchunks++] = EdgeGpuChunk{skin_s1_ptr, skin_s1_sz};
+                packed_off += (skin_s1_sz + 3u) & ~3u;
+            }
+            if (skin_s2_sz > 0u) {
+                if (nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+                desc.skin_s2_off = packed_off;
+                chunks[nchunks++] = EdgeGpuChunk{skin_s2_ptr, skin_s2_sz};
+                packed_off += (skin_s2_sz + 3u) & ~3u;
+            }
+            if (skin_s3_cnt > 0u) {
+                if (nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+                desc.skin_s3_off = packed_off;
+                chunks[nchunks++] = EdgeGpuChunk{skin_s3_ptr, skin_s3_cnt};
+                packed_off += (skin_s3_cnt + 3u) & ~3u;
+            }
+
+            desc.has_skin = op33_dq ? 2u : 1u;
+            desc.skin_mode = mode;
+            desc.skin_mat_count = skin_mat_count;
+            desc.skin_mats_off = mats_stage_off;
+            desc.skin_blocks_off = blocks_stage_off;
+            seen_skin = true;
+            break;
+        }
+        case 35u:
+            if (has_morph_targets && lod_morph_count > 0u && morph_weight < 1.0f) return false;
+            break;
+        case 37u:
+        case 38u:
+            has_cull_op = true;
+            break;
+        case 39u:
+            break;
+        case 42u: {
+            if (!has_op7 || !has_op8) return false;
+            seen_op42 = true;
+            const uint32_t stream_idx = (cmd[1] >> 4) & 7u;
+            if (sd0_size < 4u + stream_idx * 2u) return false;
+            const uint16_t s_off = rd_be16(ws->sd0 + 2u + stream_idx * 2u);
+            if (s_off == 0u || static_cast<uint32_t>(s_off) + 4u > sd0_size) return false;
+            const uint16_t n_attr = rd_be16(ws->sd0 + s_off);
+            const uint16_t orig_stride = rd_be16(ws->sd0 + s_off + 2u);
+            const uint32_t gpu_stride = (static_cast<uint32_t>(orig_stride) + 3u) & ~3u;
+            if (gpu_stride == 0u || gpu_stride > EDGE_GPU_MAX_STRIDE_BYTES) return false;
+            if (stream_map[stream_idx] == 0xFFFFFFFFu) {
+                if (num_streams >= EDGE_GPU_MAX_STREAMS) return false;
+                const uint32_t gs = num_streams++;
+                stream_map[stream_idx] = gs;
+                desc.stream_orig_stride[gs] = orig_stride;
+                desc.stream_gpu_stride[gs]  = gpu_stride;
+                desc.stream_vb_off[gs]      = vb_cursor;
+                vb_cursor = (vb_cursor + num_verts * gpu_stride + 15u) & ~15u;
+            }
+            const uint32_t gs = stream_map[stream_idx];
+            op42_streams[stream_idx] = true;
+            const uint32_t q_table_off = static_cast<uint32_t>(s_off) + 4u + static_cast<uint32_t>(n_attr) * 4u;
+            for (uint16_t ai = 0; ai < n_attr; ++ai) {
+                if (num_out >= EDGE_GPU_MAX_OUT_ATTRS) return false;
+                const uint32_t w = rd_be32(ws->sd0 + s_off + 4u + ai * 4u);
+                const uint8_t aid = static_cast<uint8_t>((w >> 24) & 0xFFu);
+                const uint8_t fmt = static_cast<uint8_t>((w >> 20) & 0xFu);
+                const uint8_t cnt = static_cast<uint8_t>((w >> 16) & 0xFu);
+                const uint8_t flg = static_cast<uint8_t>((w >> 12) & 0xFu);
+                const uint8_t qidx = static_cast<uint8_t>((w >> 8) & 0xFu);
+                const uint32_t aoff = w & 0xFFu;
+                if (fmt > 6u) return false;
+                uint32_t found_in = 0xFFFFFFFFu;
+                for (uint32_t ii = 0; ii < num_in; ++ii) {
+                    if (in_aid[ii] == aid) { found_in = ii; break; }
+                }
+                if (found_in == 0xFFFFFFFFu && aid == 41u && has_op46) {
+                    found_in = 0xFFFFFFFEu;
+                }
+                float inv_scale[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                float base_bias[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                if (flg & 8u) {
+                    const uint16_t qoff = rd_be16(ws->sd0 + q_table_off + qidx * 2u);
+                    for (uint8_t k = 0; k < cnt && k < 4u; ++k) {
+                        const float qs = rd_be_f32(ws->sd0 + qoff + k * 4u);
+                        const float qb = rd_be_f32(ws->sd0 + qoff + cnt * 4u + k * 4u);
+                        inv_scale[k] = s_rcp_f32(qs);
+                        base_bias[k] = -qb * inv_scale[k];
+                    }
+                }
+                const float fsc = kOutFmtScale[fmt & 7u];
+                const float fbs = kOutFmtBias[fmt & 7u];
+                EdgeGpuOutAttrDesc& oa = desc.out_attrs[num_out++];
+                oa.in_idx = found_in;
+                oa.fmt = fmt;
+                oa.cnt = cnt;
+                oa.do_scale = (flg & 8u) ? 1u : 0u;
+                oa.stream_idx = gs;
+                oa.attr_off = aoff;
+                for (int k = 0; k < 4; ++k) {
+                    oa.sc[k] = inv_scale[k] * fsc;
+                    oa.bs[k] = std::fmaf(base_bias[k], fsc, fbs);
+                }
+                if (aid != 0u) {
+                    for (uint32_t slot = 0; slot < 16u; ++slot) {
+                        if (rsx_slot_ids[slot] == aid) {
+                            desc.slot_has_edge[slot] = 1u;
+                            desc.slot_vb_off[slot] = desc.stream_vb_off[gs] + aoff;
+                            desc.slot_gpu_stride[slot] = desc.stream_gpu_stride[gs];
+                            break;
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        case 45u: {
+            const uint16_t off = rd_be16(cmd + 2);
+            if (static_cast<uint32_t>(off) + 80u > job->input_size) return false;
+            const uint32_t nocc = rd_be32(job->input_buf + off + 64u);
+            if (nocc > EDGE_HLE_MAX_OCCLUDERS ||
+                static_cast<uint32_t>(off) + 80u + nocc * 64u > job->input_size)
+                return false;
+            break;
+        }
+        case 46u:
+            has_op46 = true;
+            break;
+        case 0u:
+            done_scan = true;
+            break;
+        default:
+            return false;
+        }
+    }
+
+    if (!has_op4 || !has_op7 || !has_op8 || !has_op12 || num_streams == 0u) return false;
+    /* Require enough space in jts_head_ea for sentinel RSX commands + up to 2 alignment NOPs. */
+    uint32_t patch_words_needed = (is_ring_mode ? 2u : 0u) + 10u;
+    for (uint32_t slot = 0; slot < 16u; ++slot) {
+        if (desc.slot_has_edge[slot]) patch_words_needed += 2u;
+    }
+    if (patch_words_needed * 4u > jts_head_size) return false;
+
+    /* Finalize stage buffer chunk and relocate all stage-relative offsets */
+    if (num_bs_ops > 0u || stage_used > 0u) {
+        const uint32_t stage_base = packed_off;
+        if (num_bs_ops > 0u) {
+            const uint32_t bs_ops_stage_off = stage_alloc(num_bs_ops * static_cast<uint32_t>(sizeof(EdgeGpuBsOpDesc)), 16u);
+            if (bs_ops_stage_off == 0xFFFFFFFFu) return false;
+            for (uint32_t i = 0; i < num_bs_ops; ++i) {
+                bs_ops[i].runs_off += stage_base;
+                bs_ops[i].data_off += stage_base;
+            }
+            std::memcpy(stage_buf + bs_ops_stage_off, bs_ops, num_bs_ops * sizeof(EdgeGpuBsOpDesc));
+            desc.num_bs_ops = num_bs_ops;
+            desc.bs_ops_off = stage_base + bs_ops_stage_off;
+            desc.bs_attr_mask = bs_attr_mask;
+        }
+        if (desc.has_skin != 0u) {
+            desc.skin_mats_off += stage_base;
+            desc.skin_blocks_off += stage_base;
+        }
+        if (stage_used > 0u) {
+            if (nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+            chunks[nchunks++] = EdgeGpuChunk{stage_buf, stage_used};
+            packed_off += (stage_used + 3u) & ~3u;
+        }
+    }
+
+    desc.num_verts = num_verts;
+    desc.num_active_verts = num_verts;
+    desc.num_tris = num_tris;
+    desc.num_in_attrs = num_in;
+    desc.num_out_attrs = num_out;
+    desc.num_streams = num_streams;
+    desc.total_vb_bytes = vb_cursor;
+
+    if (has_cull_op && has_vp && desc.pos_in_idx != 0xFFFFFFFFu) {
+        float M[16];
+        if (has_local_mat) {
+            for (int i = 0; i < 4; ++i) {
+                const float m0 = mvp[i * 4 + 0], m1 = mvp[i * 4 + 1],
+                            m2 = mvp[i * 4 + 2], m3 = mvp[i * 4 + 3];
+                for (int j = 0; j < 4; ++j) {
+                    float acc = local_mat[0 * 4 + j] * m0;
+                    acc = std::fmaf(m1, local_mat[1 * 4 + j], acc);
+                    acc = std::fmaf(m2, local_mat[2 * 4 + j], acc);
+                    acc = std::fmaf(m3, local_mat[3 * 4 + j], acc);
+                    M[i * 4 + j] = acc;
+                }
+            }
+        } else {
+            std::memcpy(M, mvp, sizeof(M));
+        }
+        const bool is_msaa4 = ((cull_mode | 4u) == 5u);
+        const float base_bias = (is_msaa4 ? 0.3125f : 0.5f) +
+                                (cull_mode > 0u ? std::bit_cast<float>(0xBE80BE80u) : 0.0f);
+        const float ox = vpt[1] - static_cast<float>(s_left) + base_bias;
+        const float oy = vpt[3] - static_cast<float>(s_top) + base_bias;
+        desc.has_cull = 1u;
+        desc.is_msaa4 = is_msaa4 ? 1u : 0u;
+        desc.clip_and_mask = no_clip ? 1u : 7u;
+        desc.check_winding = op5_disable_bf ? 0u : 1u;
+        desc.flip_wind = (front_face != 0u) ? 1u : 0u;
+        desc.mask_sub = (cull_mode > 0u) ? -1 : -2;
+        desc.sw = static_cast<float>(s_right - s_left);
+        desc.sh = static_cast<float>(s_bot - s_top);
+        for (int j = 0; j < 4; ++j) {
+            desc.r0[j] = std::fmaf(M[0 + j], vpt[0], M[12 + j] * ox);
+            desc.r1[j] = std::fmaf(M[4 + j], vpt[2], M[12 + j] * oy);
+            desc.r2[j] = M[8 + j];
+            desc.r3[j] = M[12 + j];
+        }
+    }
+
+    bool aabb_culled = false;
+    if (num_tris == 0u) {
+        g_aabb_cul_tris0.fetch_add(1, std::memory_order_relaxed);
+        aabb_culled = true;
+    } else if (desc.has_skin == 0u && num_bs_ops == 0u && gpu_edge_aabb_enabled()) {
+        aabb_culled = edge_aabb_frustum_culled(desc, no_clip != 0u, pos_op9_ptr, gpu_edge_aabb_stats_enabled());
+    }
+    if (aabb_culled) {
+        if (is_ring_mode && jts_tail_ea != 0u) {
+            uint8_t tail_buf[16];
+            wr_be32(tail_buf + 0,  0x00041D6Cu);
+            wr_be32(tail_buf + 4,  ring_label_ea & 0xFF0u);
+            wr_be32(tail_buf + 8,  0x00041D74u);
+            wr_be32(tail_buf + 12, ring_current_ea);
+            ops->write_rsx_patch(ops->user, jts_tail_ea, tail_buf, 16u, true);
+        }
+        const uint8_t zeros[256]{};
+        ops->write_rsx_patch(ops->user, jts_head_ea, zeros, jts_head_size, false);
+        if (has_op31 && ops->on_input_consumed) ops->on_input_consumed(ops->user);
+
+        out_res->status = EDGE_HLE_OK;
+        out_res->gpu_offloaded = 1u;
+        out_res->gpu_culled = 1u;
+        out_res->gpu_skinned = (desc.has_skin != 0u) ? 1u : 0u;
+        out_res->gpu_blended = (desc.num_bs_ops > 0u) ? 1u : 0u;
+        out_res->num_verts = num_verts;
+        out_res->num_active_verts = num_verts;
+        out_res->num_idx_in = num_tris * 3u;
+        out_res->num_idx_out = 0u;
+        out_res->output_ea = 0u;
+        out_res->output_bytes = 0u;
+        out_res->op_count = op_count;
+        out_res->op_mask = mask;
+        return true;
+    }
+
+    uint32_t gpu_slot = 0u, gpu_gen = 0u;
+    if (!rsx_d3d12_edge_gpu_submit(&desc, chunks, nchunks, &gpu_slot, &gpu_gen))
+        return false;
+
+    /* Reserve 128-byte sentinel in RSX ring/shared buffer */
+    EdgeRingReserveReq rreq{};
+    rreq.ring_or_shared_ea = ring_or_shared_ea;
+    rreq.spu_id = job->spu_id;
+    rreq.req_bytes = 128u;
+    rreq.is_ring_mode = is_ring_mode ? 1u : 0u;
+    rreq.ring_start_ea = ring_start_ea;
+    rreq.ring_end_ea = ring_end_ea;
+    rreq.ring_current_ea = ring_current_ea;
+    rreq.ring_label_ea = ring_label_ea;
+    EdgeRingReserveRes rres{};
+    if (!ops->reserve_ring(ops->user, &rreq, &rres) || rres.alloc_ea == 0u) {
+        const uint8_t zeros[4]{};
+        ops->write_rsx_patch(ops->user, jts_head_ea, zeros, 4u, false);
+        out_res->status = EDGE_HLE_ALLOC_FAILED;
+        out_res->op_mask = mask;
+        return true;
+    }
+
+    EdgeGpuSentinel sen{};
+    sen.magic = EDGE_GPU_MAGIC;
+    sen.slot = gpu_slot;
+    sen.gen = gpu_gen;
+    sen.alloc_ea = rres.alloc_ea;
+    if (!ops->write_ea(ops->user, rres.alloc_ea, &sen, sizeof(sen))) {
+        out_res->status = EDGE_HLE_ERROR;
+        out_res->op_mask = mask;
+        return true;
+    }
+
+    if (is_ring_mode && jts_tail_ea != 0u) {
+        uint8_t tail_buf[16];
+        wr_be32(tail_buf + 0,  0x00041D6Cu);
+        wr_be32(tail_buf + 4,  ring_label_ea & 0xFF0u);
+        wr_be32(tail_buf + 8,  0x00041D74u);
+        wr_be32(tail_buf + 12, rres.new_current_ea);
+        ops->write_rsx_patch(ops->user, jts_tail_ea, tail_buf, 16u, true);
+    }
+
+    uint8_t head_buf[256]{};
+    uint32_t p = 0u;
+    const uint32_t max_words = jts_head_size >> 2;
+    auto emit_w = [&](uint32_t w) noexcept {
+        if (p < max_words) wr_be32(head_buf + (p++) * 4u, w);
+    };
+    if (is_ring_mode) { emit_w(0x00041710u); emit_w(0u); }
+    for (uint32_t slot = 0; slot < 16u; ++slot) {
+        if (desc.slot_has_edge[slot]) {
+            emit_w(0x00041680u + slot * 4u);
+            emit_w((rres.alloc_ea - rsx_base_ea) + 32u + slot * 4u);
+        }
+    }
+    const uint32_t idx_rsx_off = rres.alloc_ea - rsx_base_ea;
+    emit_w(0x0004181Cu); emit_w(idx_rsx_off & 0x7FFFFFFFu);
+    emit_w(0x00041820u); emit_w(0x10u | (idx_rsx_off >> 31));
+    if (num_tris > 0u) {
+        emit_w(0x00041808u); emit_w(5u);
+        if (((jts_head_ea + p * 4u) & 124u) == 120u) emit_w(0u);
+        emit_w(0x40041824u); emit_w((2u << 24) | 0u); /* sentinel count=3, first=0 */
+        if (((jts_head_ea + p * 4u) & 124u) == 124u) emit_w(0u);
+        emit_w(0x00041808u); emit_w(0u);
+    }
+    ops->write_rsx_patch(ops->user, jts_head_ea, head_buf, jts_head_size, false);
+    if (has_op31 && ops->on_input_consumed) ops->on_input_consumed(ops->user);
+
+    out_res->status = EDGE_HLE_OK;
+    out_res->gpu_offloaded = 1u;
+    out_res->gpu_skinned = (desc.has_skin != 0u) ? 1u : 0u;
+    out_res->gpu_blended = (desc.num_bs_ops > 0u) ? 1u : 0u;
+    out_res->num_verts = num_verts;
+    out_res->num_active_verts = num_verts;
+    out_res->num_idx_in = num_tris * 3u;
+    out_res->num_idx_out = num_tris * 3u;
+    out_res->output_ea = rres.alloc_ea;
+    out_res->output_bytes = 128u;
+    out_res->op_count = op_count;
+    out_res->op_mask = mask;
+    return true;
+}
+
+void edge_hle_get_aabb_diag(EdgeAabbDiag* out) {
+    if (!out) return;
+    out->no_cull    = g_aabb_no_cull.load(std::memory_order_relaxed);
+    out->no_pos     = g_aabb_no_pos.load(std::memory_order_relaxed);
+    out->op9_ok     = g_aabb_op9_ok.load(std::memory_order_relaxed);
+    out->op9_skip   = g_aabb_op9_skip.load(std::memory_order_relaxed);
+    out->bad_q      = g_aabb_bad_q.load(std::memory_order_relaxed);
+    out->straddle_w = g_aabb_straddle_w.load(std::memory_order_relaxed);
+    out->inside     = g_aabb_inside.load(std::memory_order_relaxed);
+    out->cul_tris0  = g_aabb_cul_tris0.load(std::memory_order_relaxed);
+    out->cul_w      = g_aabb_cul_w.load(std::memory_order_relaxed);
+    out->cul_z      = g_aabb_cul_z.load(std::memory_order_relaxed);
+    out->cul_xy     = g_aabb_cul_xy.load(std::memory_order_relaxed);
+}
+
 EdgeJobResult edge_hle_run_job(const EdgeJobInput* job, const EdgeHostOps* ops, EdgeWorkspace* ws) {
     EdgeJobResult res{};
     if (!job || !job->input_buf || job->input_size < 4u || !ops || !ws) {
@@ -2745,6 +4277,9 @@ EdgeJobResult edge_hle_run_job(const EdgeJobInput* job, const EdgeHostOps* ops, 
     }
 
     const MxcsrGuard mxcsr_guard;
+    if (try_run_gpu_edge_job(job, ops, ws, mask, &res)) {
+        return res;
+    }
     EdgeHleContext ctx;
     ctx.spu_id = job->spu_id;
 

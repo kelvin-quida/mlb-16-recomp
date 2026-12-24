@@ -81,6 +81,10 @@ typedef struct EdgeJobResult {
     uint8_t err_op;
     uint8_t err_flags;
     uint16_t err_info;
+    uint8_t gpu_offloaded;
+    uint8_t gpu_culled;
+    uint8_t gpu_skinned;
+    uint8_t gpu_blended;
 } EdgeJobResult;
 
 /* Reusable per-worker scratch workspace (zero heap allocations during job execution). */
@@ -133,6 +137,22 @@ bool edge_hle_can_handle(uint64_t opcode_mask);
 
 /* Executes a supported EDGE geometry job using native C++ + AVX2/FMA. */
 EdgeJobResult edge_hle_run_job(const EdgeJobInput* job, const EdgeHostOps* ops, EdgeWorkspace* ws);
+
+typedef struct EdgeAabbDiag {
+    uint64_t no_cull;
+    uint64_t no_pos;
+    uint64_t op9_ok;
+    uint64_t op9_skip;
+    uint64_t bad_q;
+    uint64_t straddle_w;
+    uint64_t inside;
+    uint64_t cul_tris0;
+    uint64_t cul_w;
+    uint64_t cul_z;
+    uint64_t cul_xy;
+} EdgeAabbDiag;
+
+void edge_hle_get_aabb_diag(EdgeAabbDiag* out);
 
 #ifdef __cplusplus
 }
