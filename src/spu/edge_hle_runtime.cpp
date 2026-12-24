@@ -247,6 +247,68 @@ bool write_ea_coherent(spu_context* ctx, uint32_t ea, const void* src, uint32_t 
     return true;
 }
 
+bool write_rsx_patch_coherent(spu_context* ctx, uint32_t ea, const void* src, uint32_t size) noexcept {
+    if (size == 0u) {
+        return true;
+    }
+    if (!mfc_ea_range_committed(ea, size)) {
+        return false;
+    }
+
+    auto store_patch = [&]() noexcept {
+        const auto* bytes = static_cast<const uint8_t*>(src);
+        if (size > 4u && (ea & 3u) == 0u) {
+            std::memcpy(vm_base + ea + 4u, bytes + 4u, size - 4u);
+            uint32_t word0_le;
+            std::memcpy(&word0_le, bytes, 4u);
+            __atomic_store_n(reinterpret_cast<uint32_t*>(vm_base + ea), word0_le, __ATOMIC_RELEASE);
+        } else if (size == 4u && (ea & 3u) == 0u) {
+            uint32_t word0_le;
+            std::memcpy(&word0_le, bytes, 4u);
+            __atomic_store_n(reinterpret_cast<uint32_t*>(vm_base + ea), word0_le, __ATOMIC_RELEASE);
+        } else {
+            std::memcpy(vm_base + ea, bytes, size);
+        }
+    };
+
+    const uint32_t a0 = ea & ~127u;
+    const uint32_t a1 = (ea + size - 1u) & ~127u;
+
+    const bool span_reserved = spu_coh_range_has_reserved(a0, a1);
+    if (span_reserved) {
+        spu_lockline_lock();
+        store_patch();
+        for (uint32_t a = a0;; a += 128u) {
+            if (spu_coh_is_reserved(a)) {
+                spu_coh_notify_write_except(a, ctx);
+            }
+            if (a == a1) {
+                break;
+            }
+        }
+        spu_lockline_unlock();
+    } else {
+        store_patch();
+        if (spu_coh_range_has_reserved(a0, a1)) {
+            spu_lockline_lock();
+            for (uint32_t a = a0;; a += 128u) {
+                if (spu_coh_is_reserved(a)) {
+                    spu_coh_notify_write_except(a, ctx);
+                }
+                if (a == a1) {
+                    break;
+                }
+            }
+            spu_lockline_unlock();
+        }
+    }
+
+    if (g_spu_put_hook) {
+        g_spu_put_hook(ea, size);
+    }
+    return true;
+}
+
 struct RuntimeHostState {
     spu_context* ctx = nullptr;
     bool has_mutated_ram = false;
@@ -402,7 +464,7 @@ bool host_write_rsx_patch(void* user, uint32_t ea, const void* src, uint32_t siz
             return false;
         }
     }
-    return write_ea_coherent(host->ctx, ea, src, size);
+    return write_rsx_patch_coherent(host->ctx, ea, src, size);
 }
 
 void host_on_input_consumed(void* user) noexcept {

@@ -2975,22 +2975,39 @@ EdgeJobStatus handle_op0(EdgeHleContext& ctx, EdgeWorkspace* ws, const EdgeHostO
         }
 
         const uint32_t draw_idx = (ctx.num_idx_out > ctx.seam_idx) ? (ctx.num_idx_out - ctx.seam_idx) : 0u;
-        if (ctx.has_op39 && draw_idx > 0u) {
+        if (ctx.has_op39 && draw_idx > 0u && p + 6u <= max_patch_words) {
             emit_w(0x00041808u);
             emit_w(5u);
 
             uint32_t start = 0u;
             uint32_t rem = draw_idx;
-            while (rem > 0u && p < max_patch_words) {
+            while (rem > 0u) {
+                if (p + 3u >= max_patch_words) {
+                    break;
+                }
                 const uint32_t addr = ctx.jts_head_ea + p * 4u;
                 const uint32_t room = ((addr + 128u) & ~127u) - addr - 4u;
                 if (room < 4u) {
-                    emit_w(0u);
-                    continue;
+                    if (p + 5u <= max_patch_words) {
+                        emit_w(0u);
+                        continue;
+                    }
+                    break;
                 }
                 const uint32_t max_words = room >> 2;
                 const uint32_t need_words = (rem + 255u) >> 8;
-                const uint32_t nwords = std::min(need_words, max_words);
+                uint32_t nwords = std::min({need_words, max_words, max_patch_words - p - 3u});
+                while (nwords > 0u) {
+                    const uint32_t p_after = p + 1u + nwords;
+                    const uint32_t close_words = (((ctx.jts_head_ea + p_after * 4u) & 124u) == 124u) ? 3u : 2u;
+                    if (p_after + close_words <= max_patch_words) {
+                        break;
+                    }
+                    --nwords;
+                }
+                if (nwords == 0u) {
+                    break;
+                }
                 emit_w(0x40001824u | (nwords << 18));
                 for (uint32_t wi = 0; wi < nwords; ++wi) {
                     const uint32_t chunk = (rem > 256u) ? 256u : rem;
@@ -4069,10 +4086,17 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
     }
 
     if (!has_op4 || !has_op7 || !has_op8 || !has_op12 || num_streams == 0u) return false;
-    /* Require enough space in jts_head_ea for sentinel RSX commands + up to 2 alignment NOPs. */
-    uint32_t patch_words_needed = (is_ring_mode ? 2u : 0u) + 10u;
+    /* Compute exact RSX patch word count including alignment NOPs. */
+    uint32_t patch_words_needed = (is_ring_mode ? 2u : 0u) + 4u;
     for (uint32_t slot = 0; slot < 16u; ++slot) {
         if (desc.slot_has_edge[slot]) patch_words_needed += 2u;
+    }
+    if (num_tris > 0u) {
+        patch_words_needed += 2u; /* SET_BEGIN_END(5) */
+        if (((jts_head_ea + patch_words_needed * 4u) & 124u) == 120u) patch_words_needed += 1u;
+        patch_words_needed += 2u; /* DRAW_INDEX_ARRAY sentinel */
+        if (((jts_head_ea + patch_words_needed * 4u) & 124u) == 124u) patch_words_needed += 1u;
+        patch_words_needed += 2u; /* SET_BEGIN_END(0) */
     }
     if (patch_words_needed * 4u > jts_head_size) return false;
 
@@ -4229,9 +4253,14 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
 
     uint8_t head_buf[256]{};
     uint32_t p = 0u;
+    bool overflow = false;
     const uint32_t max_words = jts_head_size >> 2;
     auto emit_w = [&](uint32_t w) noexcept {
-        if (p < max_words) wr_be32(head_buf + (p++) * 4u, w);
+        if (p < max_words) {
+            wr_be32(head_buf + (p++) * 4u, w);
+        } else {
+            overflow = true;
+        }
     };
     if (is_ring_mode) { emit_w(0x00041710u); emit_w(0u); }
     for (uint32_t slot = 0; slot < 16u; ++slot) {
@@ -4249,6 +4278,9 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
         emit_w(0x40041824u); emit_w((2u << 24) | 0u); /* sentinel count=3, first=0 */
         if (((jts_head_ea + p * 4u) & 124u) == 124u) emit_w(0u);
         emit_w(0x00041808u); emit_w(0u);
+    }
+    if (overflow) {
+        std::memset(head_buf, 0, jts_head_size);
     }
     ops->write_rsx_patch(ops->user, jts_head_ea, head_buf, jts_head_size, false);
     if (has_op31 && ops->on_input_consumed) ops->on_input_consumed(ops->user);

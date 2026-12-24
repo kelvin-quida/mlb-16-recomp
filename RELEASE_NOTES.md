@@ -1,3 +1,21 @@
+# MLB 16 Recomp 0.5.1
+
+## Fixed mid-game freezes and corrupted graphics
+
+Fixed a synchronization race between SPU/Edge 3D geometry updates and the graphics command queue (RSX FIFO), along with an Edge command-patch size bug that could truncate a trailing RSX method header. Previously, the renderer could jump into a partially written command block and either deadlock the game or corrupt 3D geometry on screen.
+
+## Cleaner blended stadium details and foliage
+
+GPU-offloaded Edge geometry (`CS_EdgeCull`) now keeps the game's original triangle draw order instead of reordering triangles across compute lanes, preventing sorting and flickering glitches on alpha-blended meshes such as stadium palm trees.
+
+## Windows download
+
+Download **MLB16Recomp-0.5.1-win64.zip** from the release assets. It includes the Windows x64 game executable, the standalone launcher, `Play_MLB16.bat`, and the setup guide.
+
+Runtime: `ps3recomp @ 2e5c9167`.
+
+---
+
 # MLB 16 Recomp 0.5.0
 
 ## Unlocked frame rate during gameplay (with menus capped at 60 FPS)
