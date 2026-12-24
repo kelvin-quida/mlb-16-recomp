@@ -105,12 +105,15 @@ try {
         Copy-Item -LiteralPath $launcherExe -Destination $pkgDir -Force
     }
 
-    foreach ($reqDoc in @("LICENSE", "README.md")) {
-        if (-not (Test-Path -LiteralPath $reqDoc)) {
-            throw "Missing required document '$reqDoc'."
-        }
-        Copy-Item -LiteralPath $reqDoc -Destination $pkgDir -Force
+    if (-not (Test-Path -LiteralPath "LICENSE")) {
+        throw "Missing required document 'LICENSE'."
     }
+    Copy-Item -LiteralPath "LICENSE" -Destination $pkgDir -Force
+    $releaseReadme = if (Test-Path -LiteralPath "README_RELEASE.md") { "README_RELEASE.md" } else { "README.md" }
+    if (-not (Test-Path -LiteralPath $releaseReadme)) {
+        throw "Missing required document '$releaseReadme'."
+    }
+    Copy-Item -LiteralPath $releaseReadme -Destination (Join-Path $pkgDir "README.md") -Force
     foreach ($optDoc in @("recomplauncher.json", "RELEASE_NOTES.md", "THIRD_PARTY_NOTICES.md")) {
         if (Test-Path -LiteralPath $optDoc) {
             Copy-Item -LiteralPath $optDoc -Destination $pkgDir -Force
@@ -128,7 +131,7 @@ try {
             }
         }
     } else {
-        foreach ($bat in @("Play_MLB16.bat", "Play_MLB16_EdgeHLE.bat")) {
+        foreach ($bat in @("Play_MLB16.bat")) {
             if (Test-Path -LiteralPath $bat) {
                 Copy-Item -LiteralPath $bat -Destination $pkgDir -Force
             }
