@@ -107,6 +107,13 @@ def main():
                 writer.writerow([f"{at / 1e6:.6f}", f"{ms:.3f}",
                                  *[f"{row[name]:.3f}" if name in active_spans else ""
                                    for name in SPAN_NAMES.values()]])
+    print("\nPer-frame span costs across all guest flip intervals (can overlap across threads):")
+    for name in SPAN_NAMES.values():
+        if name not in active_spans:
+            continue
+        vals = sorted(row[name] for row in overlaps)
+        print(f"  {name:24s}  mean {mean(vals):6.2f}  median {median(vals):6.2f}  "
+              f"p95 {percentile(vals, 95):6.2f}  max {vals[-1]:7.2f} ms")
     print("\nSlowest guest flip intervals (span times can overlap across threads):")
     for i in slowest:
         row = overlaps[i]

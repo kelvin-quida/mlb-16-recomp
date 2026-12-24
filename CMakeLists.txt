@@ -20,9 +20,11 @@ set(HLE_NID_TABLE "${CMAKE_CURRENT_SOURCE_DIR}/generated/ppu_hle_nids.cpp" CACHE
     "Registration unit produced by gen_hle_nids.py --all")
 option(MLB16_FAST_SPU "Use the MLB 15 SPU fast floating-point path (requires AVX2 and FMA)" ON)
 option(MLB16_FAST_PPU "Compile recompiled PPU code with /O2 and PPU_FAST_FP (long full rebuild)" OFF)
+option(MLB16_PROFILE_SYMBOLS "Emit PDB and linker MAP for CPU/basic-block profiling" OFF)
 
 foreach(required IN ITEMS "${PS3RECOMP_DIR}/CMakeLists.txt" "${RECOMP_DIR}/ppu_recomp.h"
         "${SPU_DIR}/sources.cmake" "${SPU_DIR}/wws/register.c"
+        "${SPU_DIR}/jobs/jobmod_start/spu_recomp.c"
         "${SPU_DIR}/jobs/jobmods_register.c" "${SPU_DIR}/jobs/jobmods_signatures.c" "${HLE_NID_TABLE}")
     if(NOT EXISTS "${required}")
         message(FATAL_ERROR "Missing build input: ${required}. See the Building section in README.md.")
@@ -77,6 +79,11 @@ endif()
 
 set(PS3RECOMP_PAD_USE_SDL3 ON)
 add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ps3recomp_sdk" EXCLUDE_FROM_ALL)
+if(MLB16_PROFILE_SYMBOLS)
+    set_property(SOURCE ${MLB16_HOST_HOT_SOURCES} ${SPU_GENERATED_SOURCES} ${EDGE_HLE_SOURCES}
+        APPEND PROPERTY COMPILE_OPTIONS "/Z7")
+    target_compile_options(ps3recomp_runtime PRIVATE /Z7)
+endif()
 # Both MLB ports register the fixed-buffer WWS policy as image 1.
 target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_WWS_FIXED_POLICY_IMAGE=1)
 set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c" APPEND
@@ -107,4 +114,7 @@ target_include_directories(MLB16Recomp PRIVATE
     "${PS3RECOMP_DIR}/libs/input"
     "${PS3RECOMP_DIR}/libs/video")
 target_compile_options(MLB16Recomp PRIVATE /clang:-fwrapv /clang:-fno-strict-aliasing)
+if(MLB16_PROFILE_SYMBOLS)
+    target_link_options(MLB16Recomp PRIVATE /DEBUG /MAP:MLB16Recomp.map)
+endif()
 target_link_libraries(MLB16Recomp PRIVATE ps3recomp_runtime bcrypt comdlg32 dbghelp gdi32 ole32 shell32 user32 winmm)

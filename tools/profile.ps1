@@ -9,6 +9,8 @@ param(
     [ValidateSet('on', 'off')][string]$EdgeHle,
     [switch]$Preview,
     [switch]$NoVsync,
+    [switch]$UnlockFps,
+    [switch]$Deep,
     [switch]$Hidden
 )
 
@@ -43,8 +45,19 @@ if ($Preview) {
     $settings.CELLMARK_DUMP_EVERY = '180'
     $settings.CELLMARK_DUMP_DIR = $capture
 }
+if ($Deep) {
+    $settings.PS3_SAMPLE = '5'
+    $settings.PS3_SAMPLE_RVAS = (Join-Path $capture 'rvas.txt')
+    $settings.PS3_SCBLOCK_PROF = '1'
+    $settings.VTX_STATS = '1'
+    $settings.FRAME_BUDGET = '1'
+    $settings.SPU_INTERP_STATS = '5'
+    $settings.SPURS_EF_STATS = '1'
+    $settings.EDGE_HLE_STATS = '1'
+}
 $arguments = '--eboot "{0}" --game "{1}" --data "{2}" --windowed' -f $eboot, $gamePath, $dataPath
-if ($NoVsync) { $arguments += ' --vsync off' }
+if ($UnlockFps) { $arguments += ' --unlock-fps' }
+elseif ($NoVsync) { $arguments += ' --vsync off' }
 if ($EdgeHle) {
     $arguments += " --edge-hle $EdgeHle"
     $settings.EDGE_HLE_STATS = '1'
@@ -132,7 +145,15 @@ if (Test-Path -LiteralPath $timeline) {
     if ($LASTEXITCODE -ne 0) { throw "Falha ao analisar o trace em $timeline." }
     $ftraceReport = Join-Path $root 'ps3recomp/tools/ftrace_report.py'
     if (Test-Path -LiteralPath $ftraceReport) {
-        & $python $ftraceReport $timeline --frames 2 --ms-per-col 1.0 > "$capture/ftrace_report.txt"
+        try {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $python $ftraceReport $timeline --frames 2 --ms-per-col 1.0 > "$capture/ftrace_report.txt"
+        } catch {
+            Write-Warning "ftrace_report.py falhou: $_"
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
     }
 } else {
     Write-Warning "O runtime encerrou sem gravar o trace. Consulte $capture/stderr.log."
@@ -142,6 +163,12 @@ if (Test-Path -LiteralPath "$capture/stderr.log") {
     if ($gpuLines.Count -gt 0) {
         $gpuLines | ForEach-Object { $_.Line } | Set-Content -LiteralPath "$capture/d3d12_gpu.txt"
         Write-Host "Resumo [D3D12-GPU] ($($gpuLines.Count) janelas) salvo em $capture/d3d12_gpu.txt"
+    }
+}
+if ($Deep) {
+    $deepReport = Join-Path $PSScriptRoot 'deep_profile_report.py'
+    if (Test-Path -LiteralPath $deepReport) {
+        & $python $deepReport $capture --exe $exePath --out "$capture/deep_report.md"
     }
 }
 Write-Host "Código de saída do jogo $($gameProcess.ExitCode). Captura em $capture"
