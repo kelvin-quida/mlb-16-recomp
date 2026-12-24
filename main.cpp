@@ -121,12 +121,21 @@ uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
 void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
 int      cellGcm_take_flip_pending(void);
+int      cellGcm_begin_flip_present(void);
+void     cellGcm_end_flip_present(void);
 void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
 void     cellGcm_fifo_kick_wait(unsigned ms); /* idle wait, woken by a kick */
 unsigned cellGcm_flip_request_count(void);
 extern void (*g_gcm_resync_diag_hook)(const char* why, uint32_t getoff, uint32_t put);
 void     cellSpurs_diag_dump(const char* why, uint32_t getoff, uint32_t put);
+extern void (*g_ps3_timebase_pre_hook)(void);
+#ifdef _MSC_VER
+extern __declspec(thread) ppu_context* g_active_ctx;
+#else
+extern __thread ppu_context* g_active_ctx;
+#endif
 }
+void ps3_sampler_start(void);   /* ppu_loader.cpp (C++ linkage) */
 
 /* ---------------------------------------------------------------------------
  * RSX present backend
@@ -212,6 +221,7 @@ static void present_guest_frame(void)
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
     InterlockedIncrement(&g_frames_presented);
+    cellGcm_end_flip_present();
 }
 
 static HANDLE g_rsx_ready_evt = NULL;
@@ -315,16 +325,16 @@ static DWORD WINAPI frame_clock(LPVOID)
         int fired = 0;
         while (qpc_now.QuadPart >= next_tick && fired < 240) {
             cellGcmTickVBlank();
-            cellGcmTickFlip();
             /* Present a pending flip BEFORE draining any further. The flip
              * fires at a get==put frame boundary on the guest thread, so the
              * batch held right now is exactly the completed frame; presenting
              * after the drain races the guest's next-frame writes and shows a
              * mixed one. */
-            if (rsx_ok && cellGcm_take_flip_pending()) {
+            if (rsx_ok && cellGcm_begin_flip_present()) {
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
+            cellGcmTickFlip();
             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
@@ -341,7 +351,7 @@ static DWORD WINAPI frame_clock(LPVOID)
          * those at 16 ms apiece paces the guest into single-figure frame rates.
          * The real RSX writes them in microseconds. */
         if (rsx_ok) {
-            if (cellGcm_take_flip_pending()) {
+            if (cellGcm_begin_flip_present()) {
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
@@ -359,7 +369,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * present freely, so the window is not blank during boot. */
             unsigned fc = cellGcm_flip_request_count();
             if (fc != last_flip) {
-                (void)cellGcm_take_flip_pending();
+                (void)cellGcm_begin_flip_present();
                 present_guest_frame();
                 last_flip = fc;
             } else if (fc == 0) {
@@ -486,6 +496,105 @@ static void disable_mlb16_depth_of_field()
         vm_write32(shader.address + 12, 0xC8000001);
     }
     printf("[video] Cinematic depth of field disabled\n");
+}
+
+static void mlb16_menu_60fps_hook()
+{
+    ppu_context* ctx = g_active_ctx;
+    if (!ctx || ctx->gpr[31] != ctx->gpr[1] + 0x70)
+        return;
+
+    const uint32_t caller_lr = (uint32_t)vm_read64(ctx->gpr[1] + 0xE0);
+    // Keep menus, front-end, fades, and loading/modal loops at 60 FPS while
+    // leaving in-game gameplay loops (0x002EC6BC, 0x004FBA14, 0x00940690) unlocked.
+    if (caller_lr != 0x0008A6F8u &&
+        caller_lr != 0x0005E794u &&
+        caller_lr != 0x002AAA58u &&
+        caller_lr != 0x006736ACu) {
+        return;
+    }
+
+#ifdef _WIN32
+    static LARGE_INTEGER s_qpc_freq = {};
+    static LONGLONG s_next_qpc = 0;
+    static HANDLE s_timer = NULL;
+    if (s_qpc_freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&s_qpc_freq);
+        s_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!s_timer)
+            s_timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+    }
+    const LONGLONG period_qpc = s_qpc_freq.QuadPart / 60;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (s_next_qpc == 0 || now.QuadPart - s_next_qpc > period_qpc * 2) {
+        s_next_qpc = now.QuadPart + period_qpc;
+        return;
+    }
+    while (now.QuadPart < s_next_qpc) {
+        const LONGLONG rem_qpc = s_next_qpc - now.QuadPart;
+        const LONGLONG rem_us = (rem_qpc * 1000000LL) / s_qpc_freq.QuadPart;
+        if (rem_us > 1500 && s_timer) {
+            LARGE_INTEGER due;
+            due.QuadPart = -((rem_us - 500) * 10LL);
+            SetWaitableTimer(s_timer, &due, 0, NULL, NULL, FALSE);
+            WaitForSingleObject(s_timer, INFINITE);
+        } else if (rem_us > 2000) {
+            Sleep(1);
+        } else {
+            SwitchToThread();
+        }
+        QueryPerformanceCounter(&now);
+    }
+    s_next_qpc += period_qpc;
+#endif
+}
+
+static void unlock_mlb16_frame_limiter()
+{
+    const char* pacing = getenv("PS3RECOMP_GCM_FLIP_PACING");
+    if (!pacing || (strcmp(pacing, "unlimited") != 0 &&
+                    strcmp(pacing, "unlocked") != 0 &&
+                    strcmp(pacing, "off") != 0 &&
+                    strcmp(pacing, "none") != 0)) {
+        return;
+    }
+
+    // BCUS01089 v01.00 func_0005F120 private literal pool (0x0005F0D0..0x0005F118).
+    // 0x0005F0E0 (1000000.0f) converts the target frame duration to microseconds
+    // exclusively for the sys_timer_usleep wait loop (loc_0005F2A4..loc_0005F310).
+    // 0x0005F0D0 (1/60s) and 0x0005F10C (59.999996f) quantize and floor the
+    // global frame dt written to 0x01110228. Leaving them at 60 Hz forces
+    // dt >= 1/60s above 60 FPS, accelerating simulation proportionally to FPS/60.
+    // Switch the quantization grid to an exact power-of-two 8192 Hz so float32
+    // rounding error is zero and remainder carryover in 0x0111022C stays exact.
+    static constexpr uint32_t pool_lo_base = 0x0005F0D0u;
+    static constexpr uint32_t expected_lo[5] = {
+        0x3C888889u, /* 1/60f */
+        0x3F800000u, /* 1.0f */
+        0x3A5A740Fu, /* 0.05/60f */
+        0x00000000u, /* 0.0f */
+        0x49742400u, /* 1000000.0f */
+    };
+    static constexpr uint32_t pool_hi_base = 0x0005F108u;
+    static constexpr uint32_t expected_hi[5] = {
+        0x358637BDu, /* 1e-6f */
+        0x426FFFFFu, /* 59.999996f */
+        0xBA5A740Fu, /* -0.05/60f */
+        0x3E800000u, /* 0.25f */
+        0x3F99999Au, /* 1.2f */
+    };
+    for (uint32_t i = 0; i < 5; ++i) {
+        if (vm_read32(pool_lo_base + i * 4u) != expected_lo[i])
+            return;
+        if (vm_read32(pool_hi_base + i * 4u) != expected_hi[i])
+            return;
+    }
+    vm_write32(0x0005F0D0u, 0x39000000u); /* 1.0f / 8192.0f */
+    vm_write32(0x0005F0E0u, 0x00000000u); /* 0.0f (skip sleep wait loop) */
+    vm_write32(0x0005F10Cu, 0x46000000u); /* 8192.0f */
+    g_ps3_timebase_pre_hook = mlb16_menu_60fps_hook;
+    printf("[video] Guest 60 FPS frame limiter disabled for gameplay (menus capped at 60 FPS, dt grid -> 8192 Hz)\n");
 }
 
 /* ---------------------------------------------------------------------------
@@ -1128,6 +1237,11 @@ int main(int argc, char** argv)
                 _putenv_s("D3D12_VSYNC", "0");
             else if (_stricmp(v, "on") == 0 || strcmp(v, "1") == 0)
                 _putenv_s("D3D12_VSYNC", "1");
+        } else if (strcmp(argv[i], "--unlock-fps") == 0) {
+            _putenv_s("D3D12_VSYNC", "0");
+            _putenv_s("PS3RECOMP_GCM_FLIP_PACING", "unlimited");
+        } else if ((v = parse_cli_flag_val(argc, argv, i, "--flip-pacing")) != nullptr) {
+            _putenv_s("PS3RECOMP_GCM_FLIP_PACING", v);
         } else if ((v = parse_cli_flag_val(argc, argv, i, "--aniso")) != nullptr) {
             int an = atoi(v);
             if (an >= 0 && an <= 16) {
@@ -1222,7 +1336,13 @@ int main(int argc, char** argv)
     if (!getenv("GCM_FLIPCB_ONTICK")) _putenv_s("GCM_FLIPCB_ONTICK", "1");
     if (!getenv("GCM_HANDLER_THREAD")) _putenv_s("GCM_HANDLER_THREAD", "1");
     if (!getenv("GCM_PARK_GRACE_MS")) _putenv_s("GCM_PARK_GRACE_MS", "15000");
-    if (!getenv("PS3RECOMP_GCM_FLIP_PACING")) _putenv_s("PS3RECOMP_GCM_FLIP_PACING", "adaptive");
+    if (!getenv("PS3RECOMP_GCM_FLIP_PACING")) {
+        const char* vsync_env = getenv("D3D12_VSYNC");
+        if (vsync_env && strcmp(vsync_env, "0") == 0)
+            _putenv_s("PS3RECOMP_GCM_FLIP_PACING", "unlimited");
+        else
+            _putenv_s("PS3RECOMP_GCM_FLIP_PACING", "adaptive");
+    }
     if (!getenv("PS3RECOMP_SPURS_WORKER_WAKE")) _putenv_s("PS3RECOMP_SPURS_WORKER_WAKE", "1");
     if (!getenv("PS3RECOMP_GCM_PPU_PUT_KICK")) _putenv_s("PS3RECOMP_GCM_PPU_PUT_KICK", "1");
     if (!getenv("PS3RECOMP_GCM_SPU_PUT_KICK")) _putenv_s("PS3RECOMP_GCM_SPU_PUT_KICK", "1");
@@ -1232,6 +1352,8 @@ int main(int argc, char** argv)
     if (!getenv("PS3RECOMP_SPURS_STORE_WAKE")) _putenv_s("PS3RECOMP_SPURS_STORE_WAKE", "1");
     if (!getenv("PS3RECOMP_SPU_LOCKED_LLAR")) _putenv_s("PS3RECOMP_SPU_LOCKED_LLAR", "1");
     if (!getenv("PS3RECOMP_SPU_LIVE_HOLDERS")) _putenv_s("PS3RECOMP_SPU_LIVE_HOLDERS", "1");
+    if (!getenv("SPU_MFC_LOOKUP_CACHE")) _putenv_s("SPU_MFC_LOOKUP_CACHE", "1");
+    if (!getenv("PS3RECOMP_PPU_RESV_OPEN_COUNT")) _putenv_s("PS3RECOMP_PPU_RESV_OPEN_COUNT", "1");
 #endif
 
     printf("=== MLB The Show 16 (ps3recomp) ===\n");
@@ -1286,6 +1408,7 @@ int main(int argc, char** argv)
         return headless_launcher ? 2 : 1;
     }
     disable_mlb16_depth_of_field();
+    unlock_mlb16_frame_limiter();
 
     derive_vfs_root(eboot_arg);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
@@ -1322,6 +1445,7 @@ int main(int argc, char** argv)
     g_ppu_main_stack_addr = STACK_TOP - STACK_SIZE;
     g_ppu_main_stack_size = STACK_SIZE;
 
+    ps3_sampler_start();
     int rc = run_guest(entry, STACK_TOP);
     printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);
 

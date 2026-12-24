@@ -84,7 +84,18 @@
       "help": "Wait for your display's vertical refresh to prevent screen tearing.",
       "choices": [
         { "label": "On", "args": [] },
-        { "label": "Off", "args": ["--vsync=off"] }
+        { "label": "Off", "args": ["--vsync=off", "--flip-pacing=adaptive"] }
+      ]
+    },
+    {
+      "id": "unlock_fps",
+      "label": "Unlock FPS",
+      "group": "Graphics",
+      "in": "args",
+      "help": "Removes the 60 FPS frame limiter and disables VSync. Useful for performance profiling and benchmarking.",
+      "choices": [
+        { "label": "Off (60 FPS)", "args": [] },
+        { "label": "On (Unlocked)", "args": ["--unlock-fps"] }
       ]
     },
     {
