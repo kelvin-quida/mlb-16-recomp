@@ -1,3 +1,13 @@
+# MLB 16 Recomp 0.5.2
+
+- Added the MLB 16 icon to the Windows launcher and game executable. The icon is embedded in both files at build time and appears in File Explorer.
+
+Download **MLB16Recomp-0.5.2-win64.zip** from the release assets.
+
+Runtime: `ps3recomp @ 2e5c9167`.
+
+---
+
 # MLB 16 Recomp 0.5.1
 
 ## Fixed mid-game freezes and corrupted graphics

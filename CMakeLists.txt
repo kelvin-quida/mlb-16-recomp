@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
-project(MLB16Recomp VERSION 0.5.1 LANGUAGES C CXX)
+project(MLB16Recomp VERSION 0.5.2 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT MSVC)
     message(FATAL_ERROR "Build with Windows clang-cl for the D3D12 and SPU runtime.")
 endif()
+enable_language(RC)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -89,7 +90,9 @@ target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_WWS_FIXED_POLICY_
 set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c" APPEND
     PROPERTY COMPILE_DEFINITIONS PS3RECOMP_WWS_FIXED_POLICY_IMAGE=1)
 
+set_source_files_properties(app_icon.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/launcher/assets/app.ico")
 add_executable(MLB16Recomp
+    app_icon.rc
     main.cpp
     iso_vfs.c
     stubs.cpp
