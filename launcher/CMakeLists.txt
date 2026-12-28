@@ -14,7 +14,7 @@ set_source_files_properties(../app_icon.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CU
 add_executable(MLB16Launcher WIN32 main.cpp launcher.rc ../app_icon.rc ../iso_vfs.c)
 target_include_directories(MLB16Launcher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_definitions(MLB16Launcher PRIVATE UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00)
-target_link_libraries(MLB16Launcher PRIVATE gdiplus ole32 shell32 shlwapi dwmapi bcrypt user32 gdi32 advapi32)
+target_link_libraries(MLB16Launcher PRIVATE gdiplus ole32 shell32 shlwapi dwmapi bcrypt user32 gdi32 advapi32 ws2_32)
 if(MSVC)
     target_compile_options(MLB16Launcher PRIVATE /W3 /utf-8)
 endif()

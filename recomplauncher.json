@@ -30,12 +30,15 @@
     "program": ["MLB16Recomp.exe"],
     "args": [
       "--game={input:game}",
-      "--eboot={input:eboot}"
-    ]
+      "--eboot={input:eboot}",
+      "--online"
+    ],
+    "opens": "game"
   },
   "saves": [
     "{data}/gamedata/dev_hdd0/home/00000001/savedata",
-    "{data}/gamedata/trophies"
+    "{data}/gamedata/trophies",
+    "{data}/server/profiles"
   ],
   "folders": {
     "saves": [{ "path": "{data}/gamedata/dev_hdd0/home/00000001/savedata" }],

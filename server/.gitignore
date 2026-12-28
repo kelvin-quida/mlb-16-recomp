@@ -1,0 +1,7 @@
+content/
+profiles/
+traces/
+__pycache__/
+python/
+*.log
+*.pyc

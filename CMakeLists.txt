@@ -47,11 +47,14 @@ if(MLB16_FAST_PPU)
     set_property(SOURCE ${PPU_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS PPU_FAST_FP)
     set_property(SOURCE ${PPU_SOURCES} APPEND PROPERTY COMPILE_OPTIONS /O2 /clang:-mavx2 /clang:-mfma)
 endif()
+set(ONLINE_HLE_SOURCES src/online/mlb16_online.cpp)
+
 set(MLB16_HOST_HOT_SOURCES
     main.cpp
     iso_vfs.c
     stubs.cpp
     port_extension.cpp
+    ${ONLINE_HLE_SOURCES}
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp"
@@ -103,6 +106,7 @@ add_executable(MLB16Recomp
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_sysprx.cpp"
     "${HLE_NID_TABLE}"
     ${EDGE_HLE_SOURCES}
+    ${ONLINE_HLE_SOURCES}
     ${PPU_SOURCES}
     ${SPU_GENERATED_SOURCES})
 
@@ -120,4 +124,4 @@ target_compile_options(MLB16Recomp PRIVATE /clang:-fwrapv /clang:-fno-strict-ali
 if(MLB16_PROFILE_SYMBOLS)
     target_link_options(MLB16Recomp PRIVATE /DEBUG /MAP:MLB16Recomp.map)
 endif()
-target_link_libraries(MLB16Recomp PRIVATE ps3recomp_runtime bcrypt comdlg32 dbghelp gdi32 ole32 shell32 user32 winmm)
+target_link_libraries(MLB16Recomp PRIVATE ps3recomp_runtime bcrypt comdlg32 dbghelp gdi32 ole32 shell32 user32 winmm ws2_32)

@@ -88,6 +88,8 @@ int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
  * a game with no lifted PRX wants. */
 void     ps3_load_prx_modules(void);
 void     mlb_register_stubs(void);
+void     mlb16_online_ensure_local_server(const char* data_dir);
+void     mlb16_online_register_hle(void);
 void     cellGame_init_from_paramsfo(const char* sfo_path);
 
 extern const char* ppu_vfs_root;              /* host dir the PS3 mount points map into */
@@ -1294,6 +1296,18 @@ int main(int argc, char** argv)
                 _putenv_s("EDGE_HLE", "0");
             else if (_stricmp(v, "on") == 0 || strcmp(v, "1") == 0)
                 _putenv_s("EDGE_HLE", "1");
+        } else if (strcmp(argv[i], "--online") == 0) {
+            _putenv_s("MLB16_LOCAL_SERVER", "1");
+            _putenv_s("PS3_NET_ONLINE", "1");
+        } else if (strcmp(argv[i], "--offline") == 0) {
+            _putenv_s("MLB16_LOCAL_SERVER", "");
+            _putenv_s("PS3_NET_ONLINE", "");
+        } else if ((v = parse_cli_flag_val(argc, argv, i, "--server-host")) != nullptr) {
+            _putenv_s("MLB16_SERVER_HOST", v);
+        } else if ((v = parse_cli_flag_val(argc, argv, i, "--server-port")) != nullptr) {
+            _putenv_s("MLB16_SERVER_PORT", v);
+        } else if ((v = parse_cli_flag_val(argc, argv, i, "--online-id")) != nullptr) {
+            _putenv_s("PS3_NP_ONLINE_ID", v);
         } else if (argv[i][0] != '-' && !has_cli_eboot) {
             eboot_arg = argv[i];
             has_cli_eboot = true;
@@ -1311,22 +1325,20 @@ int main(int argc, char** argv)
             _putenv_s("PS3_FULLSCREEN", "1");
     }
 
-    {
-        const char* data_dir = (cli_data_path && *cli_data_path) ? cli_data_path : getenv("RECOMPLAUNCHER_DATA");
-        if (data_dir && *data_dir) {
-            char gd[1024], tr[1024], h0[1024], h1[1024];
-            snprintf(gd, sizeof(gd), "%s\\gamedata", data_dir);
-            snprintf(tr, sizeof(tr), "%s\\gamedata\\trophies", data_dir);
-            snprintf(h0, sizeof(h0), "%s\\dev_hdd0", data_dir);
-            snprintf(h1, sizeof(h1), "%s\\dev_hdd1", data_dir);
-            ensure_dir_recursive_win32(gd);
-            ensure_dir_recursive_win32(tr);
-            ensure_dir_recursive_win32(h0);
-            ensure_dir_recursive_win32(h1);
-            if (!getenv("PS3_GAMEDATA_ROOT")) _putenv_s("PS3_GAMEDATA_ROOT", gd);
-            if (!getenv("PS3_HDD0_ROOT"))     _putenv_s("PS3_HDD0_ROOT", h0);
-            if (!getenv("PS3_HDD1_ROOT"))     _putenv_s("PS3_HDD1_ROOT", h1);
-        }
+    const char* resolved_data_dir = (cli_data_path && *cli_data_path) ? cli_data_path : getenv("RECOMPLAUNCHER_DATA");
+    if (resolved_data_dir && *resolved_data_dir) {
+        char gd[1024], tr[1024], h0[1024], h1[1024];
+        snprintf(gd, sizeof(gd), "%s\\gamedata", resolved_data_dir);
+        snprintf(tr, sizeof(tr), "%s\\gamedata\\trophies", resolved_data_dir);
+        snprintf(h0, sizeof(h0), "%s\\dev_hdd0", resolved_data_dir);
+        snprintf(h1, sizeof(h1), "%s\\dev_hdd1", resolved_data_dir);
+        ensure_dir_recursive_win32(gd);
+        ensure_dir_recursive_win32(tr);
+        ensure_dir_recursive_win32(h0);
+        ensure_dir_recursive_win32(h1);
+        if (!getenv("PS3_GAMEDATA_ROOT")) _putenv_s("PS3_GAMEDATA_ROOT", gd);
+        if (!getenv("PS3_HDD0_ROOT"))     _putenv_s("PS3_HDD0_ROOT", h0);
+        if (!getenv("PS3_HDD1_ROOT"))     _putenv_s("PS3_HDD1_ROOT", h1);
     }
 
     if (cli_game_set) {
@@ -1461,6 +1473,10 @@ int main(int argc, char** argv)
 
     ppu_recomp_register();   /* lifted function table -> address map */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
+#ifdef _WIN32
+    mlb16_online_ensure_local_server(resolved_data_dir);
+#endif
+    mlb16_online_register_hle(); /* opt-in online overrides MUST precede ppu_hle_init (first-match NID table) */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     g_gcm_resync_diag_hook = cellSpurs_diag_dump;
     ppu_sysprx_register();   /* boot-critical CRT */
