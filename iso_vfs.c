@@ -10,6 +10,7 @@
 #pragma comment(lib, "bcrypt.lib")
 
 #include <ctype.h>
+#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,8 @@ typedef struct {
 typedef struct {
     int in_use;
     int entry_idx;
+    FILE* folder_file;
+    uint64_t folder_size;
 } IsoFileSlot;
 
 typedef struct {
@@ -545,9 +548,35 @@ static int resolve_guest_path(const char* guest_path) {
     return -1;
 }
 
+/* Use the same read-only Game Data fallback for folder and ISO launches.
+ * The filesystem HLE calls this only after trying the installed file. */
+static int folder_wad_path(const char* guest_path, char* out, size_t cap) {
+    static const char prefix[] = "/dev_hdd0/game/BCUS01089_R/USRDIR/";
+    if (!guest_path || _strnicmp(guest_path, prefix, sizeof(prefix) - 1) != 0)
+        return -1;
+    const char* name = guest_path + sizeof(prefix) - 1;
+    if (_stricmp(name, "MLBPS3_GD.WAD") && _stricmp(name, "MLBPS3_GD.WAD.HDR") &&
+        _stricmp(name, "MLBPS3_EXT.WAD") && _stricmp(name, "MLBPS3_EXT.WAD.HDR"))
+        return -1;
+    const char* root = getenv("PS3_VFS_ROOT");
+    if (!root || !*root) return -1;
+    int len = snprintf(out, cap, "%s/PS3_GAME/USRDIR/%s", root, name);
+    return len >= 0 && (size_t)len < cap ? 0 : -1;
+}
+
 int ps3_iso_stat(const char* guest_path, uint64_t* out_size, int* out_is_dir) {
     ensure_init();
-    if (!s_active) return -1;
+    if (!s_active) {
+        char path[1024];
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (folder_wad_path(guest_path, path, sizeof(path)) != 0 ||
+            !GetFileAttributesExA(path, GetFileExInfoStandard, &info) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            return -1;
+        if (out_size) *out_size = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+        if (out_is_dir) *out_is_dir = 0;
+        return 0;
+    }
     int idx = resolve_guest_path(guest_path);
     if (idx < 0) return -1;
     if (out_size) *out_size = s_entries[idx].total_size;
@@ -557,51 +586,94 @@ int ps3_iso_stat(const char* guest_path, uint64_t* out_size, int* out_is_dir) {
 
 int ps3_iso_open(const char* guest_path) {
     ensure_init();
-    if (!s_active) return -1;
-    int idx = resolve_guest_path(guest_path);
-    if (idx < 0) return -1;
-    if (s_entries[idx].is_dir) return -2;
+    int idx = -1;
+    FILE* folder_file = NULL;
+    uint64_t folder_size = 0;
+    if (s_active) {
+        idx = resolve_guest_path(guest_path);
+        if (idx < 0) return -1;
+        if (s_entries[idx].is_dir) return -2;
+    } else {
+        char path[1024];
+        if (folder_wad_path(guest_path, path, sizeof(path)) != 0) return -1;
+        folder_file = fopen(path, "rb");
+        if (!folder_file) return -1;
+        LARGE_INTEGER size;
+        if (!GetFileSizeEx((HANDLE)_get_osfhandle(_fileno(folder_file)), &size)) {
+            fclose(folder_file);
+            return -1;
+        }
+        folder_size = (uint64_t)size.QuadPart;
+    }
 
     EnterCriticalSection(&s_lock);
     for (int i = 1; i < MAX_OPEN_FILES; i++) {
         if (!s_files[i].in_use) {
             s_files[i].in_use = 1;
             s_files[i].entry_idx = idx;
+            s_files[i].folder_file = folder_file;
+            s_files[i].folder_size = folder_size;
             LeaveCriticalSection(&s_lock);
             return i;
         }
     }
     LeaveCriticalSection(&s_lock);
+    if (folder_file) fclose(folder_file);
     return -1;
 }
 
 void ps3_iso_close(int iso_handle) {
     if (iso_handle <= 0 || iso_handle >= MAX_OPEN_FILES) return;
     EnterCriticalSection(&s_lock);
+    if (s_files[iso_handle].folder_file) fclose(s_files[iso_handle].folder_file);
+    s_files[iso_handle].folder_file = NULL;
     s_files[iso_handle].in_use = 0;
     s_files[iso_handle].entry_idx = -1;
     LeaveCriticalSection(&s_lock);
 }
 
 int64_t ps3_iso_size(int iso_handle) {
-    if (iso_handle <= 0 || iso_handle >= MAX_OPEN_FILES || !s_files[iso_handle].in_use)
-        return -1;
-    return (int64_t)s_entries[s_files[iso_handle].entry_idx].total_size;
+    if (s_init_state != 2 || iso_handle <= 0 || iso_handle >= MAX_OPEN_FILES) return -1;
+    EnterCriticalSection(&s_lock);
+    const IsoFileSlot* file = &s_files[iso_handle];
+    int64_t size = -1;
+    if (file->in_use)
+        size = file->folder_file ? (int64_t)file->folder_size
+                                 : (int64_t)s_entries[file->entry_idx].total_size;
+    LeaveCriticalSection(&s_lock);
+    return size;
 }
 
 int64_t ps3_iso_pread(int iso_handle, uint64_t offset, void* dst, uint64_t nbytes) {
-    if (iso_handle <= 0 || iso_handle >= MAX_OPEN_FILES || !s_files[iso_handle].in_use)
+    if (s_init_state != 2 || iso_handle <= 0 || iso_handle >= MAX_OPEN_FILES) return -1;
+    EnterCriticalSection(&s_lock);
+    const IsoFileSlot* file = &s_files[iso_handle];
+    if (!file->in_use) {
+        LeaveCriticalSection(&s_lock);
         return -1;
-    const IsoEntry* e = &s_entries[s_files[iso_handle].entry_idx];
-    if (offset >= e->total_size) return 0;
-    if (offset + nbytes > e->total_size) nbytes = e->total_size - offset;
-    if (nbytes == 0) return 0;
+    }
+    uint64_t size = file->folder_file ? file->folder_size
+                                      : s_entries[file->entry_idx].total_size;
+    if (offset >= size || nbytes == 0) {
+        LeaveCriticalSection(&s_lock);
+        return 0;
+    }
+    if (nbytes > size - offset) nbytes = size - offset;
+    if (file->folder_file) {
+        int64_t result = -1;
+        if (_fseeki64(file->folder_file, (int64_t)offset, SEEK_SET) == 0) {
+            size_t read_count = fread(dst, 1, (size_t)nbytes, file->folder_file);
+            if (read_count != 0 || !ferror(file->folder_file)) result = (int64_t)read_count;
+        }
+        LeaveCriticalSection(&s_lock);
+        return result;
+    }
+    const IsoEntry* e = &s_entries[file->entry_idx];
 
     uint8_t* out = (uint8_t*)dst;
     uint64_t done = 0;
     uint64_t cur = offset;
 
-    EnterCriticalSection(&s_lock);
     while (done < nbytes) {
         /* Locate extent containing `cur` */
         uint64_t ext_base = 0;

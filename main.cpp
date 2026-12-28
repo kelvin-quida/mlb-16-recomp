@@ -746,9 +746,10 @@ static void normalize_dump_root(char* path, size_t cap)
 
     const char* tail = (len >= 8) ? (path + len - 8) : nullptr;
     if (tail && _stricmp(tail, "PS3_GAME") == 0 && (len == 8 || path[len - 9] == '\\' || path[len - 9] == '/')) {
-        if (len > 9) path[len - 9] = '\0';
+        if (len == 8) snprintf(path, cap, ".");
+        else if (len == 9 || (len == 11 && path[1] == ':')) path[len - 8] = '\0';
+        else path[len - 9] = '\0';
     }
-    (void)cap;
 }
 
 static void read_dkey_sidecar(const char* iso_path, char* out_dkey, size_t out_cap)
@@ -846,6 +847,7 @@ static void resolve_game_files_win32(const char*& eboot_arg, bool has_cli_eboot,
     if (has_vfs_env) {
         snprintf(dump_dir, sizeof(dump_dir), "%s", env_vfs);
         normalize_dump_root(dump_dir, sizeof(dump_dir));
+        _putenv_s("PS3_VFS_ROOT", dump_dir);
     } else if (has_iso_env) {
         snprintf(iso_buf, sizeof(iso_buf), "%s", env_iso);
     } else if (headless_launcher) {
@@ -981,6 +983,35 @@ static int64_t host_file_size_win32(const char* path)
     if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) return -1;
     if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return -1;
     return (int64_t)(((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow);
+}
+
+static bool read_magic4_host(const char* path, uint8_t out[4])
+{
+    if (!path || !*path) return false;
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    size_t n = fread(out, 1, 4, f);
+    fclose(f);
+    return n == 4;
+}
+
+static bool read_magic4_ps3_game(const char* dump_root, const char* rel, uint8_t out[4])
+{
+    if (ps3_iso_is_active()) {
+        char gpath[1024];
+        snprintf(gpath, sizeof(gpath), "/dev_bdvd/PS3_GAME/%s", rel);
+        int iso_fd = ps3_iso_open(gpath);
+        if (iso_fd <= 0) return false;
+        int64_t n = ps3_iso_pread(iso_fd, 0, out, 4);
+        ps3_iso_close(iso_fd);
+        return n == 4;
+    }
+    if (dump_root && dump_root[0]) {
+        char spath[1024];
+        snprintf(spath, sizeof(spath), "%s/PS3_GAME/%s", dump_root, rel);
+        return read_magic4_host(spath, out);
+    }
+    return false;
 }
 
 static int64_t src_file_size_ps3_game(const char* dump_root, const char* rel)
@@ -1152,6 +1183,15 @@ static void prepare_mlb16_gamedata_and_sfo(void)
         snprintf(dst_path, sizeof(dst_path), "%s/%s", gd_dir, item.rel);
         int64_t disk_sz = host_file_size_win32(dst_path);
         bool need_copy = item.exact_size ? (disk_sz != src_sz) : (disk_sz <= 0);
+        if (!need_copy && item.exact_size) {
+            uint8_t dst_magic[4] = {}, src_magic[4] = {};
+            if (read_magic4_host(dst_path, dst_magic) &&
+                read_magic4_ps3_game(dump_root, item.rel, src_magic) &&
+                memcmp(dst_magic, src_magic, 4) != 0) {
+                printf("[boot] replacing corrupted Game Data '%s'\n", item.rel);
+                need_copy = true;
+            }
+        }
         if (item.exact_size) {
             char cache_path[sizeof(dst_path) + sizeof(".dec")];
             snprintf(cache_path, sizeof(cache_path), "%s.dec", dst_path);

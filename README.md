@@ -47,6 +47,8 @@ The default SPU build uses AVX2 and FMA. Set `-DMLB16_FAST_SPU=OFF` at configure
 
 The Windows release ZIP includes `recomplauncher.json` for [RecompLauncher](https://recomplauncher.com/). In Setup, select your US base-game ISO (`BCUS01089`, version `01.00`) and its `EBOOT.ELF`, or select an extracted game folder with `PS3_GAME/USRDIR/EBOOT.ELF`.
 
+Both the ISO and a decrypted game folder support direct play without the 5 or 10 GB Game Data installation. Keep the original WAD files and their headers in `PS3_GAME/USRDIR`. On first launch, the runtime copies about 14 MB of metadata and SPECIALWAD files into the virtual HDD.
+
 The game's page offers window mode, resolution, VSync, anisotropic filtering, and the native Edge geometry toggle. Auto opens in fullscreen from Big Picture. RecompLauncher keeps saves and trophies in its per-game data folder and offers actions to open saves and clear the temporary PS3 cache.
 
 ### Command line

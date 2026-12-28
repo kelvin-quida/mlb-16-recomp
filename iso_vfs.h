@@ -16,10 +16,12 @@ int ps3_iso_init(const char* iso_path, const char* dkey_hex);
 /* Non-zero if an ISO image is currently mounted. */
 int ps3_iso_is_active(void);
 
-/* Stat a guest path inside the ISO. Returns 0 on hit, -1 on miss. */
+/* With no ISO mounted, stat/open also serve the Game Data WADs and their
+ * headers directly from PS3_VFS_ROOT/PS3_GAME/USRDIR, read-only. */
+/* Returns 0 on hit, -1 on miss. */
 int ps3_iso_stat(const char* guest_path, uint64_t* out_size, int* out_is_dir);
 
-/* Open a file in the ISO. Returns handle >= 1 on success, -2 if directory, -1 if not found. */
+/* Returns handle >= 1 on success, -2 if directory, -1 if not found. */
 int ps3_iso_open(const char* guest_path);
 void ps3_iso_close(int iso_handle);
 int64_t ps3_iso_size(int iso_handle);

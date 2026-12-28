@@ -1,3 +1,25 @@
+# MLB 16 Recomp 0.5.3
+
+## Play directly from extracted game folders without the huge install
+
+You can now launch **MLB The Show 16** from a decrypted game folder (`PS3_GAME/USRDIR`) without waiting for or keeping a separate 5–10 GB Game Data installation. Keep the original `MLBPS3_GD.WAD`, `MLBPS3_EXT.WAD`, and their `.HDR` files inside `PS3_GAME/USRDIR`—the game reads them directly (read-only), just like when playing from an ISO. On first launch, only about 14 MB of metadata and `SPECIALWAD` files are copied to the virtual HDD.
+
+## Automatic repair for corrupted Game Data files
+
+On startup, the game now checks the header bytes of existing Game Data files against your disc or extracted game folder. If a previously copied file has the right size but corrupted contents, it is replaced automatically so you don't have to clean it up by hand.
+
+## Better folder path handling and safer file reads
+
+Fixed path normalization when launching from a relative `PS3_GAME` folder or a drive-root path (such as `D:\PS3_GAME`). The virtual file reader also adds proper thread-safety locking around size queries and reads, closes folder file handles cleanly, and prevents offset overflow during reads.
+
+## Windows download
+
+Download **MLB16Recomp-0.5.3-win64.zip** from the release assets. It includes the Windows x64 game executable, the standalone launcher, `Play_MLB16.bat`, and the setup guide.
+
+Runtime: `ps3recomp @ 2e5c9167`.
+
+---
+
 # MLB 16 Recomp 0.5.2
 
 - Added the MLB 16 icon to the Windows launcher and game executable. The icon is embedded in both files at build time and appears in File Explorer.
