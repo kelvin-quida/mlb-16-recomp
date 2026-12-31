@@ -206,18 +206,18 @@ def make_handler(state):
                 req_tid = int(team_id_str) if team_id_str is not None else None
                 data = get_logo_bytes_for_team(state.profile, req_tid, slot)
                 tid_label = f"team_id={team_id_str} " if team_id_str is not None else ""
-                if data is None:
+                if not data:
                     state.log(f"LOGO {tid_label}slot={slot} -> 404 (none)")
                     self._send_bytes(404, "text/plain", b"Not found")
                 else:
+                    # Always return 200 OK with body instead of 304 + empty body:
+                    # MLB 16's func_00722F20 skips cellHttpResponseGetStatusCode when
+                    # recvd == 0, leaving status_code == 0 and stalling 30s per logo
+                    # (keeps ShowNetworkTraffic spinning and online_mgr+0xA8 busy,
+                    # which causes ARENAMUG to return NULL).
                     etag = hashlib.md5(data).hexdigest()
-                    inm = (self.headers.get("If-None-Match") or "").strip().strip('"').lower()
-                    if inm == etag:
-                        state.log(f"LOGO {tid_label}slot={slot} -> 304 (not modified, etag={etag})")
-                        self._send_bytes(304, "application/octet-stream", b"", extra_headers={"ETag": etag})
-                    else:
-                        state.log(f"LOGO {tid_label}slot={slot} ({len(data)} bytes, etag={etag})")
-                        self._send_bytes(200, "application/octet-stream", data, extra_headers={"ETag": etag})
+                    state.log(f"LOGO {tid_label}slot={slot} ({len(data)} bytes, etag={etag})")
+                    self._send_bytes(200, "application/octet-stream", data, extra_headers={"ETag": etag})
                 return
 
             # Static/cached DD team.xml (/arena_teams_data/<team_id>/team.xml)

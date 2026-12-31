@@ -317,6 +317,11 @@ _ATTR_LIST_SYNC_FIELDS = (
     "pitch_types", "pitch_controls", "pitch_velocities", "pitch_breaks",
     "plr_att_20", "pitch_types_6", "pitcher_atts_24",
 )
+_BIO_INT_SYNC_FIELDS = ("age", "height", "weight", "service_years", "series_id")
+_BIO_BOOL_SYNC_FIELDS = (
+    "secondary_pos_c", "secondary_pos_1b", "secondary_pos_2b", "secondary_pos_3b",
+    "secondary_pos_ss", "secondary_pos_lf", "secondary_pos_cf", "secondary_pos_rf",
+)
 
 _TIER_ABBREV_MAP = {
     "Spring Training": "ST",
@@ -2809,6 +2814,44 @@ def _resolve_item_data_path(content_dir):
     return None
 
 
+_ITEM_TEXTURE_FIXUPS = {
+    # Equipment: Wilson gloves with off-by-one tier prefix in item_data_client.xml
+    "fg2_wil_a2000": "fg1_wil_a2000",
+    "fg3_wil_a2k": "fg2_wil_a2k",
+    # Equipment: renamed / legacy MLB 15 rituals mapped to unused real MLB 16 rituals in frontend.tx3
+    "quitdisconnect": "ritual_disconnect",
+    "ritual_fourleaf": "ritual_rabbitfoot",
+    "ritual_undershirt": "ritual_suit",
+    "ritual_trophy": "ritual_goldenhands",
+    "ritual_loner": "ritual_wiffleball",
+    "ritual_message": "ritual_tiki",
+    "ritual_blackbristle": "ritual_axlegrease",
+    "ritual_candlelight": "ritual_chocolatesyrup",
+    "ritual_pouch": "ritual_shaker",
+    "ritual_minuteman": "ritual_dumbbell",
+    "ritual_solitaire": "ritual_coin",
+    # Sponsorships: Logo_<Brand> -> <brand>_logo in frontend.tx3
+    "logo_nike": "nike_logo",
+    "logo_louisvilleslugger": "louisvilleslugger_logo",
+    "logo_marucci": "marucci_logo",
+    "logo_sambatgold": "sambatgold_logo",
+    "logo_rawlings": "rawlings_logo",
+    "logo_underarmour": "underarmour_logo",
+    "logo_mizuno": "mizuno_logo",
+    "logo_franklin_white": "franklin_logo_white",
+    "logo_wilson": "wilson_logo",
+    # Stadiums: placeholder stadium_test -> real stadium_itemcard in frontend.tx3
+    "stadium_test": "stadium_itemcard",
+}
+
+
+def _resolve_item_texture_name(texture_name, default="UnknownItem"):
+    raw = str(texture_name or "").strip()
+    if not raw:
+        return default
+    return _ITEM_TEXTURE_FIXUPS.get(raw.lower(), raw)
+
+
 def load_catalog_items(content_dir=None):
     """Load MLB 16 non-player items from item_data_client.xml + built-in 66 stadiums."""
     xml_path = _resolve_item_data_path(content_dir)
@@ -2839,6 +2882,9 @@ def load_catalog_items(content_dir=None):
             if aid >= 0 and aval != 0:
                 bonuses.append([aid, aval])
         seen_ids.add(item_id)
+        raw_attrs = dict(node.attrib)
+        resolved_tex = _resolve_item_texture_name(node.attrib.get("texture_name", "UnknownItem"))
+        raw_attrs["texture_name"] = resolved_tex
         items.append({
             "id": item_id,
             "item_id": item_id,
@@ -2846,7 +2892,7 @@ def load_catalog_items(content_dir=None):
             "series_id": _safe_int_attr(node.attrib.get("series_id", "10000"), 10000),
             "name": node.attrib.get("name", f"Item {item_id}"),
             "description": node.attrib.get("description", ""),
-            "texture_name": node.attrib.get("texture_name", "UnknownItem"),
+            "texture_name": resolved_tex,
             "rarity_id": _safe_int_attr(node.attrib.get("rarity_id", "1"), 1),
             "slot_type_id": _safe_int_attr(node.attrib.get("slot_type_id", "-1"), -1),
             "brand_id": _safe_int_attr(node.attrib.get("brand_id", "-1"), -1),
@@ -2861,13 +2907,20 @@ def load_catalog_items(content_dir=None):
             "is_official": node.attrib.get("is_official", "False"),
             "bonus_ids": node.attrib.get("bonus_ids", ""),
             "bonuses": bonuses,
-            "raw_attrs": dict(node.attrib),
+            "raw_attrs": raw_attrs,
             "quantity": 1,
         })
     if not any(int(it.get("type_id", -1)) == 1 for it in items):
         for st in _BUILTIN_MLB16_STADIUMS:
             if st["id"] not in seen_ids:
-                items.append(dict(st))
+                st_copy = dict(st)
+                resolved_tex = _resolve_item_texture_name(st_copy.get("texture_name", "stadium_itemcard"), "stadium_itemcard")
+                st_copy["texture_name"] = resolved_tex
+                if isinstance(st_copy.get("raw_attrs"), dict):
+                    st_raw = dict(st_copy["raw_attrs"])
+                    st_raw["texture_name"] = resolved_tex
+                    st_copy["raw_attrs"] = st_raw
+                items.append(st_copy)
     _CATALOG_CACHE[key] = items
     return items
 
@@ -3065,6 +3118,12 @@ def _card_from_roster_player(src):
     for list_field in _ATTR_LIST_SYNC_FIELDS:
         if list_field in src:
             card[list_field] = list(src[list_field])
+    for bio_field in _BIO_INT_SYNC_FIELDS:
+        if bio_field in src:
+            card[bio_field] = int(src[bio_field])
+    for bio_bool in _BIO_BOOL_SYNC_FIELDS:
+        if bio_bool in src:
+            card[bio_bool] = bool(src[bio_bool])
     return card
 
 
@@ -3246,18 +3305,21 @@ def _roll_real_pack_cards(roster_players, mode="standard", count=6):
 
 
 def _resolve_skill_tier(skill_level):
-    """Resolve 1-based difficulty index ('1'..'5') or tier name to a VSCPU_SKILL_LEVELS entry."""
+    """Resolve MLB 16 engine difficulty ('1'..'5' = Rookie..Legend, '0' = Beginner -> Rookie) or tier name."""
     if skill_level is not None:
         raw = str(skill_level).strip()
         if raw.isdigit():
-            idx = int(raw) - 1
-            if 0 <= idx < len(VSCPU_SKILL_LEVELS):
-                return VSCPU_SKILL_LEVELS[idx]
+            val = int(raw)
+            if val <= 1:
+                return VSCPU_SKILL_LEVELS[0]
+            if val <= len(VSCPU_SKILL_LEVELS):
+                return VSCPU_SKILL_LEVELS[val - 1]
+            return VSCPU_SKILL_LEVELS[-1]
         low = raw.lower()
         for tier in VSCPU_SKILL_LEVELS:
             if tier["name"].lower() == low:
                 return tier
-    return VSCPU_SKILL_LEVELS[1]
+    return VSCPU_SKILL_LEVELS[0]
 
 
 def _roll_weighted_postgame_cards(roster_players, tier, *, won=True, count=10, rng=None):
@@ -3468,6 +3530,43 @@ def _new_profile_data(online_id="PS3Player", stubs=DEFAULT_STUBS, tickets=DEFAUL
     }
 
 
+def _pick_replacement_for_group(inv, squad, group_name, exclude_ids=()):
+    """Pick the highest-OVR unused card compatible with group_name."""
+    used = {int(x) for x in exclude_ids if x is not None}
+    for gname in ("lineup", "bench", "starters", "relief"):
+        for cid in squad.get(gname, []):
+            used.add(int(cid))
+    ranked = sorted(
+        (
+            (int(cid_s), card)
+            for cid_s, card in inv.items()
+            if isinstance(card, dict) and int(cid_s) not in used
+        ),
+        key=lambda item: (-int(item[1].get("ovr", 0)), -int(item[1].get("rarity_id", 0)), item[0]),
+    )
+    if not ranked:
+        return None
+    if group_name == "starters":
+        for cid, card in ranked:
+            if _is_pitcher_card(card) and str(card.get("role") or card.get("display_position") or "").strip().upper() in ("", "SP"):
+                return cid
+        for cid, card in ranked:
+            if _is_pitcher_card(card):
+                return cid
+    elif group_name == "relief":
+        for cid, card in ranked:
+            if _is_pitcher_card(card) and str(card.get("role") or card.get("display_position") or "").strip().upper() in (*_RP_ROLES, "CP"):
+                return cid
+        for cid, card in ranked:
+            if _is_pitcher_card(card):
+                return cid
+    else:
+        for cid, card in ranked:
+            if not _is_pitcher_card(card):
+                return cid
+    return ranked[0][0]
+
+
 class LocalProfile:
     """Atomic JSON-backed local profile for MLB 16 online & Diamond Dynasty."""
 
@@ -3578,6 +3677,12 @@ class LocalProfile:
             for list_field in _ATTR_LIST_SYNC_FIELDS:
                 if list_field in src:
                     updates.append((list_field, list(src[list_field])))
+            for bio_field in _BIO_INT_SYNC_FIELDS:
+                if bio_field in src:
+                    updates.append((bio_field, int(src[bio_field])))
+            for bio_bool in _BIO_BOOL_SYNC_FIELDS:
+                if bio_bool in src:
+                    updates.append((bio_bool, bool(src[bio_bool])))
             for field, val in updates:
                 if card.get(field) != val:
                     card[field] = val
@@ -3637,6 +3742,20 @@ class LocalProfile:
             elif tex.startswith("15_"):
                 p["texture_name"] = "16_standardpack"
                 changed = True
+        for it in self.data.get("items", {}).values():
+            if not isinstance(it, dict):
+                continue
+            if "texture_name" in it:
+                new_tex = _resolve_item_texture_name(it["texture_name"])
+                if new_tex != it["texture_name"]:
+                    it["texture_name"] = new_tex
+                    changed = True
+            raw_it = it.get("raw_attrs")
+            if isinstance(raw_it, dict) and "texture_name" in raw_it:
+                new_raw_tex = _resolve_item_texture_name(raw_it["texture_name"])
+                if new_raw_tex != raw_it["texture_name"]:
+                    raw_it["texture_name"] = new_raw_tex
+                    changed = True
         for card in self.data.get("inventory", {}).values():
             if "type_id" not in card:
                 card["type_id"] = 0
@@ -3719,11 +3838,33 @@ class LocalProfile:
             _ensure_dd_player_base_attrs(dd_plr)
             if not had_full_base:
                 changed = True
+            if dd_plr.get("appearance"):
+                parsed_app_dict = _parse_appearance_dict(dd_plr.get("appearance"))
+                if parsed_app_dict:
+                    cur_app_dict = dd_plr.get("appearance_dict")
+                    if not isinstance(cur_app_dict, dict) or any(k not in cur_app_dict for k in parsed_app_dict):
+                        dd_plr["appearance_dict"] = parsed_app_dict
+                        changed = True
             inv_map = self.data.setdefault("inventory", {})
             inv_entry = inv_map.get(str(DD_PLAYER_ID))
             if inv_entry is not dd_plr or (isinstance(inv_entry, dict) and inv_entry.get("roster_player_id") != DD_PLAYER_ROSTER_ID):
                 inv_map[str(DD_PLAYER_ID)] = dd_plr
                 changed = True
+        # Heal invalid non-pitcher, non-DD cards stuck in starters/relief (e.g. from cross-group DD swaps).
+        squad_map = self.data.get("squad")
+        inv_map = self.data.get("inventory", {}) or {}
+        if isinstance(squad_map, dict) and inv_map:
+            for gname in ("starters", "relief"):
+                gslots = squad_map.get(gname)
+                if not isinstance(gslots, list):
+                    continue
+                for j, cid in enumerate(gslots):
+                    c = inv_map.get(str(cid))
+                    if isinstance(c, dict) and not c.get("is_dd_player") and not _is_pitcher_card(c):
+                        repl = _pick_replacement_for_group(inv_map, squad_map, gname, {cid})
+                        if repl is not None:
+                            gslots[j] = repl
+                            changed = True
         # Backfill season_2015 from saved boxscores if an earlier run marked player_stats_applied with 0 matches.
         inv = self.data.get("inventory", {}) or {}
         game_logs = self.data.get("game_logs", {}) or {}
@@ -4043,12 +4184,21 @@ class LocalProfile:
         if old_id == target_id:
             return True
 
-        # If target_id already occupies another slot in the active squad, swap cleanly.
+        # If target_id already occupies another slot in the active squad, swap cleanly if compatible;
+        # otherwise backfill the vacated slot with a compatible unused card (prevents SS in Rotation).
+        old_card = inv.get(str(old_id)) or {}
         for gname in ("lineup", "bench", "starters", "relief"):
             gslots = squad.get(gname, [])
             for j, existing in enumerate(gslots):
                 if (gname != group or j != idx) and int(existing) == target_id:
-                    gslots[j] = old_id
+                    old_compat = bool(old_card.get("is_dd_player")) or (
+                        _is_pitcher_card(old_card) == (gname in ("starters", "relief"))
+                    )
+                    if old_compat:
+                        gslots[j] = old_id
+                    else:
+                        repl = _pick_replacement_for_group(inv, squad, gname, {target_id, old_id})
+                        gslots[j] = repl if repl is not None else old_id
                     break
 
         slots[idx] = target_id
@@ -4316,13 +4466,18 @@ class LocalProfile:
                 won_final = False
                 entry["won"] = False
                 entry["forfeit"] = True
+                entry["did_quit"] = True
             else:
                 won_final = bool(entry.get("won", won))
 
-            reward = 250 if won_final else 100
-            claimed_cols = len(self.data.get("collections_claimed", []) or [])
-            if claimed_cols > 0:
-                reward = int(round(reward * (1.0 + 0.05 * claimed_cols)))
+            if force_loss:
+                reward = 0
+            else:
+                reward = 250 if won_final else 100
+                claimed_cols = len(self.data.get("collections_claimed", []) or [])
+                if claimed_cols > 0:
+                    reward = int(round(reward * (1.0 + 0.05 * claimed_cols)))
+            entry["reward_stubs"] = reward
             if won_final:
                 self.data["wins"] = int(self.data.get("wins", 0)) + 1
             else:
@@ -4583,6 +4738,10 @@ def _card_ui_attrs(card):
     team_id = int(card.get("mlb_team_id", card.get("team_id", 0)))
     orig_team_id = int(card.get("original_team_id", team_id))
     is_legend = bool(card.get("i_am_legend", False)) or int(card.get("legend", 0) or 0) == 1
+    is_pit = _is_pitcher_card(card)
+    # func_004C61E0 clamps actionshot_id < 0 to 0 while func_004C6720 searches int16_t(id), so
+    # negative IDs (e.g. DD player roster_player_id=-1) miss ActionGeneric.tx3 and render black.
+    raw_ah_id = int(card.get("actionshot_id", card.get("roster_player_id", card.get("id", 0))))
     return {
         "bat_hand": str(card.get("bats", "R") or "R").strip().upper()[:1] or "R",
         "throw_hand": str(card.get("throws", "R") or "R").strip().upper()[:1] or "R",
@@ -4593,9 +4752,14 @@ def _card_ui_attrs(card):
         "rarity_id": max(0, min(5, int(card.get("rarity_id", 1)))),
         # ItemCard switches to the vintage Legend layout when legend="1".
         "legend": 1 if is_legend else 0,
+        # CardAttributes_Online radar chart fields
+        "is_hitter": 0 if is_pit else 1,
+        "pitch_velocity": int(card.get("velocity", 50)),
+        "pitch_control": int(card.get("control", 50)),
+        "pitch_movement": int(card.get("movement", 50)),
         # MLB 16 func_0024C23C requires BOTH actionshot_handle and actionshot_id to load card photos.
         "actionshot_handle": str(card.get("actionshot_handle", "")),
-        "actionshot_id": int(card.get("actionshot_id", card.get("roster_player_id", card.get("id", 0)))),
+        "actionshot_id": raw_ah_id if 0 < raw_ah_id <= 32767 else 32767,
     }
 
 
@@ -4712,6 +4876,8 @@ def _card_matches_pos_filter(card, pos_filter):
         return bool(card.get("is_dd_player"))
     is_pit = _is_pitcher_card(card)
     if flt in ("SP", "RP", "CP"):
+        if card.get("is_dd_player"):
+            return True
         if not is_pit:
             return False
         role = str(card.get("role") or card.get("display_position") or "").strip().upper()
@@ -5015,6 +5181,33 @@ def _arena_perm_stats_str(card, is_pitcher):
     return "B:" + ",".join(str(v) for v in vals) if any(vals) else ""
 
 
+def _parse_appearance_dict(app_raw):
+    if not app_raw:
+        return None
+    try:
+        parsed_app = json.loads(app_raw)
+    except Exception:
+        return None
+    if not isinstance(parsed_app, dict):
+        return None
+    app_obj = parsed_app.get("player") if isinstance(parsed_app.get("player"), dict) else parsed_app
+    if not isinstance(app_obj, dict):
+        return None
+    out = {}
+    for k, v in app_obj.items():
+        if isinstance(v, list):
+            out[str(k)] = [int(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else x for x in v]
+        elif not isinstance(v, dict):
+            out[str(k)] = v
+    return out or None
+
+
+def _format_appearance_value(val):
+    if isinstance(val, (list, tuple)):
+        return ",".join(str(x) for x in val)
+    return str(val)
+
+
 def _arena_player_attrs(card, *, is_active, rwodh_pos=-1, rwodh_ord=-1, role=0,
                         pitching_role=None, pitching_position=None, jersey_number=None,
                         appearance_keys=None):
@@ -5064,7 +5257,9 @@ def _arena_player_attrs(card, *, is_active, rwodh_pos=-1, rwodh_ord=-1, role=0,
         card_jnum = int(raw_jnum) if raw_jnum is not None else 0
     except (TypeError, ValueError):
         card_jnum = 0
-    if 1 <= card_jnum <= 99:
+    if card.get("is_dd_player") and raw_jnum is not None and 0 <= card_jnum <= 100:
+        jnum = card_jnum
+    elif 1 <= card_jnum <= 99:
         jnum = card_jnum
     elif jersey_number is not None:
         jnum = jersey_number
@@ -5089,22 +5284,31 @@ def _arena_player_attrs(card, *, is_active, rwodh_pos=-1, rwodh_ord=-1, role=0,
     ovr = int(card.get("ovr", card.get("rank", 75)))
     attrs = {
         "id": cid,
+        **({"item_id": cid} if cid != DD_PLAYER_ID else {}),
         "roster_player_id": roster_pid,
         "first_name": first_name,
         "last_name": last_name,
         "age": int(card.get("age", 25)),
+        "birthplace": int(card.get("birthplace", 0)),
+        "ethnicity": int(card.get("ethnicity", 0)),
         "weight": max(0, int(card.get("weight", 205)) - 100),
         "height": int(card.get("height", 73)),
         "skin_tone": int(card.get("skin_tone", 2)),
         "position": pos_code,
         "role": int(player_role),
         "service_years": int(card.get("service_years", 2)),
+        "mlb_service_years": int(card.get("service_years", 2)),
+        "mlb_service_days": int(card.get("mlb_service_days", 0)),
         "throw_hand": _card_hand_code(card.get("throws", card.get("throw_hand", "R"))),
         "bat_hand": _card_hand_code(card.get("bats", card.get("bat_hand", "R"))),
         **sec_pos,
         "has_actionshot": _bool_str(bool(card.get("has_actionshot", False))),
         "i_am_legend": _bool_str(bool(card.get("i_am_legend", False))),
         "series_id": int(card.get("series_id", 10003 if card.get("i_am_legend", False) else 1337)),
+        "rarity_id": min(4, max(0, int(card.get("rarity_id", 0)))),
+        "card_year": int(card.get("card_year") or 2016),
+        "matchup_rating": int(card.get("matchup_rating") or 0),
+        "stars": int(card.get("stars") or 0),
         "team_id": int(card.get("team_id", 0)),
         "original_team_id": int(card.get("original_team_id", card.get("team_id", 0))),
         "jersey_number": int(jnum),
@@ -5119,6 +5323,7 @@ def _arena_player_attrs(card, *, is_active, rwodh_pos=-1, rwodh_ord=-1, role=0,
         "anim_miss": int(card.get("anim_miss", 0)),
         "anim_homerun_left": int(card.get("anim_homerun_left", 0)),
         "anim_homerun_right": int(card.get("anim_homerun_right", 0)),
+        "anim_follow_through": int(card.get("anim_follow_through", 0)),
         "is_active": _bool_str(is_active),
         "rwodh_pos": int(rwodh_pos),
         "rwodh_ord": int(rwodh_ord),
@@ -5129,6 +5334,13 @@ def _arena_player_attrs(card, *, is_active, rwodh_pos=-1, rwodh_ord=-1, role=0,
         "player_stats": str(max(0, min(100, int(card.get("energy", 100))))),
         "player_attributes": _card_player_attributes_str(card),
     }
+    if cid != DD_PLAYER_ID and roster_pid >= 0:
+        ah_handle = str(card.get("actionshot_handle") or "").strip()
+        ah_id = int(card.get("actionshot_id") or (roster_pid if ah_handle else 0))
+        if ah_handle:
+            attrs["actionshot_handle"] = ah_handle
+        if ah_id > 0:
+            attrs["actionshot_id"] = ah_id
     career_str = _arena_career_stats_str(card, is_pitcher=is_pitcher)
     if career_str:
         attrs["career_stats"] = career_str
@@ -5145,7 +5357,9 @@ def _arena_player_attrs(card, *, is_active, rwodh_pos=-1, rwodh_ord=-1, role=0,
                 attrs[f"pitch_type_{p_idx + 1}"] = int(pts[p_idx])
     app_dict = card.get("appearance_dict")
     if appearance_keys and isinstance(app_dict, dict) and app_dict:
-        attrs["player_appearances"] = "|".join(str(app_dict.get(k, 0)) for k in appearance_keys)
+        attrs["player_appearances"] = "|".join(
+            _format_appearance_value(app_dict.get(k, 0)) for k in appearance_keys
+        )
     return attrs
 
 
@@ -5337,7 +5551,7 @@ def _catalog_item_xml_attrs(item, quantity):
     attrs["type_id"] = it_type
     attrs["name"] = item.get("name", f"Item {iid}")
     attrs["description"] = item.get("description", "")
-    attrs["texture_name"] = item.get("texture_name", "UnknownItem")
+    attrs["texture_name"] = _resolve_item_texture_name(item.get("texture_name", "UnknownItem"))
     attrs["rarity_id"] = int(item.get("rarity_id", 1))
     attrs["quantity"] = int(quantity)
     attrs["min_quantity"] = int(item.get("min_quantity", 0))
@@ -5468,6 +5682,55 @@ def packs_xml(profile):
     return elem("items", {"count": len(rows)}, "".join(rows))
 
 
+# Exact lowercase XML tag whose ui_hash matches 0x9F524961 (dd_Squad DPicon_Rarity pins, pages 0..4).
+_DD_RANK_RARITIES_TAG = "arena_player_ranks_badpcfx_"
+
+
+def _dd_rank_rarity(ovr):
+    if ovr >= 93:
+        return 4  # Diamond
+    if ovr >= 85:
+        return 3  # Gold
+    if ovr >= 78:
+        return 2  # Silver
+    if ovr >= 70:
+        return 1  # Bronze
+    return 0  # Common
+
+
+def _dd_position_overalls(dd_plr):
+    """Compute per-position overalls (1..99) for My Squad Star tab's 9 field pins."""
+    def _g(k, default=65):
+        try:
+            return int(dd_plr.get(k, default))
+        except (TypeError, ValueError):
+            return default
+
+    def _wavg(pairs):
+        total = sum(_g(k) * w for k, w in pairs)
+        wsum = sum(w for _, w in pairs)
+        return max(1, min(99, int(round(total / wsum)))) if wsum else 65
+
+    hit_core = [
+        ("contact_right", 2.0), ("contact_left", 1.0),
+        ("power_right", 1.5), ("power_left", 1.0),
+        ("plate_vision", 1.0), ("plate_discipline", 0.8),
+        ("batting_clutch", 0.7),
+    ]
+    return {
+        "c": _wavg(hit_core + [("blocking", 1.8), ("arm_strength", 1.5), ("arm_accuracy", 1.2), ("fielding_ability", 1.0)]),
+        # Valid XML 1.0 names whose ui_hash (func_0097AEC0) matches "1b"/"2b"/"3b" ("pos_" XOR "pos_" cancels).
+        "pos_pos_1b": _wavg(hit_core + [("power_right", 1.0), ("fielding_ability", 1.0), ("reaction_time", 0.6)]),
+        "pos_pos_2b": _wavg(hit_core + [("fielding_ability", 1.6), ("reaction_time", 1.4), ("speed", 1.0), ("arm_accuracy", 0.8)]),
+        "pos_pos_3b": _wavg(hit_core + [("arm_strength", 1.4), ("arm_accuracy", 1.0), ("reaction_time", 1.3), ("fielding_ability", 1.2)]),
+        "ss": _wavg(hit_core + [("fielding_ability", 1.8), ("reaction_time", 1.6), ("arm_strength", 1.2), ("arm_accuracy", 1.2), ("speed", 1.0)]),
+        "lf": _wavg(hit_core + [("power_right", 0.8), ("speed", 1.2), ("fielding_ability", 1.0), ("arm_strength", 0.8)]),
+        "cf": _wavg(hit_core + [("speed", 1.8), ("fielding_ability", 1.6), ("reaction_time", 1.4), ("arm_strength", 1.0)]),
+        "rf": _wavg(hit_core + [("arm_strength", 1.6), ("power_right", 0.8), ("fielding_ability", 1.1), ("speed", 1.0)]),
+        "sp": _dd_pitch_overall(dd_plr),
+    }
+
+
 def squad_inventory_xml(profile, params=None):
     """arena_squad.view_inventory (func_0024B844) expects arena_cards, current_tab, dynamic_filters."""
     params = params or {}
@@ -5516,6 +5779,34 @@ def squad_inventory_xml(profile, params=None):
         }
         extra.update(_card_ui_attrs(card))
         rows.append(_player_xml(card, "arena_card", extra))
+    dd_xml = ""
+    dd_plr = profile.data.get("dd_player")
+    if isinstance(dd_plr, dict):
+        _recompute_dd_player_effective_attrs(profile)
+        dd_id = int(dd_plr.get("id", DD_PLAYER_ID))
+        dd_rpid = int(dd_plr.get("roster_player_id", DD_PLAYER_ROSTER_ID))
+        dd_extra = {
+            "id": dd_id,
+            "roster_id": dd_id,
+            "roster_player_id": dd_rpid,
+            "in_squad": 1 if dd_id in squad_ids else 0,
+            "display_position": dd_plr.get("display_position", dd_plr.get("role") or dd_plr.get("position", "SS")),
+            "rank": int(dd_plr.get("rank", dd_plr.get("ovr", 70))),
+            "mlb_team_id": int(dd_plr.get("mlb_team_id", dd_plr.get("team_id", 30))),
+            "original_team_id": int(dd_plr.get("original_team_id", dd_plr.get("team_id", 30))),
+            "all_positions": "0,1,2,3,4,5,6,7,8",
+        }
+        dd_extra.update(_card_ui_attrs(dd_plr))
+        inner_dd = _player_xml(dd_plr, "arena_player", dd_extra)
+        outer_attrs = {
+            k: ("true" if v else "false") if isinstance(v, bool) else v
+            for k, v in {**dd_plr, **dd_extra}.items()
+            if not isinstance(v, (list, dict))
+        }
+        outer_dd = elem("arena_player", outer_attrs, inner_dd)
+        pos_ovrs = _dd_position_overalls(dd_plr)
+        pos_rars = {k: _dd_rank_rarity(v) for k, v in pos_ovrs.items()}
+        dd_xml = outer_dd + elem("arena_player_ranks", pos_ovrs) + elem(_DD_RANK_RARITIES_TAG, pos_rars)
     return (
         elem("arena_cards", {"count": len(rows)}, "".join(rows))
         + elem("current_tab", {"current_tab": tab_idx})
@@ -5523,6 +5814,7 @@ def squad_inventory_xml(profile, params=None):
             "dynamic_pos_filter": ",".join(SQUAD_POS_FILTERS),
             "dynamic_pos_filter_default": SQUAD_POS_FILTERS[0],
         })
+        + dd_xml
     )
 
 
@@ -5608,6 +5900,7 @@ def home_panels_roster_xml(profile):
         rpid = int(card.get("roster_player_id", cid))
         ovr = int(card.get("ovr", 75))
         rarity = int(card.get("rarity_id", 0))
+        raw_ah_id = int(card.get("actionshot_id", rpid))
         rows.append(elem("position", {
             "id": int(cid),
             "roster_id": rpid,
@@ -5625,7 +5918,7 @@ def home_panels_roster_xml(profile):
             "mlb_team_id": raw_team,
             "mlb_team_color": safe_team,
             "actionshot_handle": str(card.get("actionshot_handle", "")),
-            "actionshot_id": int(card.get("actionshot_id", rpid)),
+            "actionshot_id": raw_ah_id if 0 < raw_ah_id <= 32767 else 32767,
             "legend": 1 if card.get("i_am_legend") else 0,
         }))
     return elem("roster", {"count": len(rows)}, "".join(rows))
@@ -6970,7 +7263,7 @@ def _game_summary_xml(profile, game_entry=None, roster_players=None):
     opp_hits = int(g.get("opp_hits", 0))
     my_err = int(g.get("my_errors", 0))
     opp_err = int(g.get("opp_errors", 0))
-    innings = max(1, int(g.get("innings", 9)))
+    innings = max(0, int(g.get("innings", 9)))
     won = bool(g.get("won", True))
 
     home_id, away_id = _resolve_summary_team_ids(profile, g)
@@ -6997,9 +7290,15 @@ def _game_summary_xml(profile, game_entry=None, roster_players=None):
     lose_h, lose_s, lose_b = (away_h, away_s, away_b) if home_won else (home_h, home_s, home_b)
 
     parsed_box = _parse_saved_boxscore(profile, g)
-    box_away_r = (parsed_box or {}).get("away_r") or []
-    box_home_r = (parsed_box or {}).get("home_r") or []
-    if box_away_r and box_home_r:
+    saved_away_r = g.get("away_inning_runs")
+    saved_home_r = g.get("home_inning_runs")
+    if isinstance(saved_away_r, list) and isinstance(saved_home_r, list) and (saved_away_r or saved_home_r):
+        box_away_r = [bounded_int(x, 0, minimum=0) for x in saved_away_r]
+        box_home_r = [bounded_int(x, 0, minimum=0) for x in saved_home_r]
+    else:
+        box_away_r = (parsed_box or {}).get("away_r") or []
+        box_home_r = (parsed_box or {}).get("home_r") or []
+    if box_away_r or box_home_r:
         num_innings = max(9, innings, len(box_away_r), len(box_home_r))
         raw_away_inn = list(box_away_r) + [0] * (num_innings - len(box_away_r))
         raw_home_inn = list(box_home_r) + [0] * (num_innings - len(box_home_r))
@@ -7009,14 +7308,32 @@ def _game_summary_xml(profile, game_entry=None, roster_players=None):
         raw_home_inn = [0] * num_innings
         if away_runs > 0:
             for r_idx in range(away_runs):
-                raw_away_inn[r_idx % max(1, min(innings, num_innings))] += 1
+                raw_away_inn[r_idx % max(1, min(max(1, innings), num_innings))] += 1
         if home_runs > 0:
             for r_idx in range(home_runs):
-                raw_home_inn[r_idx % max(1, min(innings, num_innings))] += 1
+                raw_home_inn[r_idx % max(1, min(max(1, innings), num_innings))] += 1
     inning_nodes = "".join(
         elem("inning", {"inning": i + 1, "away": raw_away_inn[i], "home": raw_home_inn[i]})
         for i in range(num_innings)
     )
+    start_inn = max(0, num_innings - 9)
+    inn_attrs = {}
+    for i in range(9):
+        src_idx = start_inn + i
+        inn_attrs[f"inning_{i + 1}"] = src_idx + 1
+        inn_attrs[f"away_runs_{i + 1}"] = raw_away_inn[src_idx]
+        inn_attrs[f"home_runs_{i + 1}"] = raw_home_inn[src_idx]
+    game_node = elem("game", {
+        "id": int(g.get("id", 0)),
+        "innings": innings,
+        "away_runs": away_runs,
+        "away_hits": away_hits,
+        "away_errors": away_err,
+        "home_runs": home_runs,
+        "home_hits": home_hits,
+        "home_errors": home_err,
+        **inn_attrs,
+    })
     linescore = elem("linescore", {
         "away_runs": away_runs,
         "away_hits": away_hits,
@@ -7127,6 +7444,7 @@ def _game_summary_xml(profile, game_entry=None, roster_players=None):
             "rating_change": away_rating_change,
             "rating_end": away_rating_end,
         })
+        + game_node
         + linescore
         + _pitcher_node("winning_pitcher", g.get("win_p_name", ""), win_tid)
         + _pitcher_node("losing_pitcher", g.get("lose_p_name", ""), lose_tid)
@@ -7189,7 +7507,7 @@ def _enrich_card_from_roster(card, roster_players=None):
 
 def _resolve_card_any(profile, params, roster_players=None):
     params = params or {}
-    for key in ("roster_player_id", "id", "player_id", "roster_id", "item_id"):
+    for key in ("item_mlb_player_id", "arena_player_id", "roster_player_id", "id", "player_id", "roster_id", "item_id"):
         raw = params.get(key)
         if raw is None or str(raw).strip() == "":
             continue
@@ -7207,7 +7525,12 @@ def _resolve_card_any(profile, params, roster_players=None):
         for card in inv.values():
             raw_rpid = card.get("roster_player_id")
             raw_id = card.get("id")
-            if (raw_rpid is not None and int(raw_rpid) == target_int) or (raw_id is not None and int(raw_id) == target_int):
+            raw_iid = card.get("item_id")
+            if (
+                (raw_rpid is not None and int(raw_rpid) == target_int)
+                or (raw_id is not None and int(raw_id) == target_int)
+                or (raw_iid is not None and int(raw_iid) == target_int)
+            ):
                 return _enrich_card_from_roster(card, roster_players)
         if isinstance(dd_plr, dict):
             dd_id = dd_plr.get("id")
@@ -7218,7 +7541,12 @@ def _resolve_card_any(profile, params, roster_players=None):
             for p in roster_players:
                 p_rpid = p.get("roster_player_id")
                 p_id = p.get("id")
-                if (p_rpid is not None and int(p_rpid) == target_int) or (p_id is not None and int(p_id) == target_int):
+                p_iid = p.get("item_id")
+                if (
+                    (p_rpid is not None and int(p_rpid) == target_int)
+                    or (p_id is not None and int(p_id) == target_int)
+                    or (p_iid is not None and int(p_iid) == target_int)
+                ):
                     return p
     return None
 
@@ -7311,7 +7639,10 @@ def _player_card_xml(card, tag="player"):
     pos_label = str(card.get("role") or "SP").upper() if is_pit else str(card.get("position") or "1B").upper()
     attrs = copy.copy(card)
     raw_pitches = list(card.get("pitch_types") or [])
-    for list_k in ("pitch_types", "pitch_controls", "pitch_velocities", "pitch_breaks", "season_2014", "career_stats"):
+    for list_k in (
+        "pitch_types", "pitch_types_6", "pitch_controls", "pitch_velocities", "pitch_breaks",
+        "season_2014", "career_stats", "appearance", "appearance_dict", "base_attrs",
+    ):
         attrs.pop(list_k, None)
     pitch_attrs = {}
     for idx in range(5):
@@ -8279,7 +8610,7 @@ def view_stadiums_xml(profile, params=None, catalog_items=None):
                 "capacity": _safe_int_attr(it.get("capacity", 0), 0),
                 "elevation": _safe_int_attr(it.get("elevation", 0), 0),
                 "grass_id": _safe_int_attr(it.get("grass_id", 1), 1),
-                "texture_name": str(it.get("texture_name", "stadium_test")),
+                "texture_name": _resolve_item_texture_name(it.get("texture_name", "stadium_itemcard"), "stadium_itemcard"),
             })
             all_rows.append(row_xml)
             chunk_xml.append(row_xml)
@@ -9268,19 +9599,25 @@ def _normalize_hand(raw_val, default="R", allow_switch=True):
 def _apply_appearance_params(card, params, files=None):
     changed = False
     if "age" in params and str(params["age"]).strip() != "":
-        card["age"] = max(18, min(45, bounded_int(params["age"], card.get("age", 22), minimum=18)))
+        card["age"] = max(18, min(50, bounded_int(params["age"], card.get("age", 22), minimum=18)))
         changed = True
     if "jersey_number" in params and str(params["jersey_number"]).strip() != "":
-        card["jersey_number"] = max(1, min(99, bounded_int(params["jersey_number"], card.get("jersey_number", 18), minimum=1)))
+        card["jersey_number"] = max(0, min(100, bounded_int(params["jersey_number"], card.get("jersey_number", 18), minimum=0)))
         changed = True
     if "height" in params and str(params["height"]).strip() != "":
         card["height"] = max(60, min(86, bounded_int(params["height"], card.get("height", 73), minimum=60)))
         changed = True
     if "weight" in params and str(params["weight"]).strip() != "":
-        raw_w = bounded_int(params["weight"], card.get("weight", 205), minimum=1)
-        if raw_w < 100:
+        raw_w = bounded_int(params["weight"], max(40, int(card.get("weight", 205)) - 100), minimum=0)
+        if raw_w <= 250:
             raw_w += 100
-        card["weight"] = max(140, min(320, raw_w))
+        card["weight"] = max(140, min(350, raw_w))
+        changed = True
+    if "birthplace" in params and str(params["birthplace"]).strip() != "":
+        card["birthplace"] = max(0, min(127, bounded_int(params["birthplace"], card.get("birthplace", 0), minimum=0)))
+        changed = True
+    if "ethnicity" in params and str(params["ethnicity"]).strip() != "":
+        card["ethnicity"] = max(0, min(15, bounded_int(params["ethnicity"], card.get("ethnicity", 0), minimum=0)))
         changed = True
     if "skin_tone" in params and str(params["skin_tone"]).strip() != "":
         card["skin_tone"] = max(0, min(15, bounded_int(params["skin_tone"], card.get("skin_tone", 2), minimum=0)))
@@ -9352,15 +9689,9 @@ def _apply_appearance_params(card, params, files=None):
                 break
     if app_raw:
         card["appearance"] = xml_text(app_raw, 8192)
-        try:
-            parsed_app = json.loads(app_raw)
-        except Exception:
-            parsed_app = None
-        if isinstance(parsed_app, dict):
-            app_obj = parsed_app.get("player") if isinstance(parsed_app.get("player"), dict) else parsed_app
-            scalar_app = {str(k): v for k, v in app_obj.items() if not isinstance(v, (dict, list))}
-            if scalar_app:
-                card["appearance_dict"] = scalar_app
+        parsed_dict = _parse_appearance_dict(app_raw)
+        if parsed_dict:
+            card["appearance_dict"] = parsed_dict
         changed = True
     return changed
 
@@ -9451,7 +9782,87 @@ def _feed_cards_xml(profile, params=None):
     )
 
 
+_FEED_RESULT_PAGES = (
+    ("HITTING", (
+        ("CON R", "contact_right"),
+        ("CON L", "contact_left"),
+        ("PWR R", "power_right"),
+        ("PWR L", "power_left"),
+        ("VIS", "plate_vision"),
+        ("DISC", "plate_discipline"),
+    )),
+    ("OFFENSE", (
+        ("CLU", "batting_clutch"),
+        ("BNT", "bunting_ability"),
+        ("DBNT", "drag_bunting_ability"),
+        ("DUR", "durability"),
+        ("SPD", "speed"),
+        ("STL", "baserunning_ability"),
+    )),
+    ("FIELDING", (
+        ("FLD", "fielding_ability"),
+        ("ARM", "arm_strength"),
+        ("ACC", "arm_accuracy"),
+        ("REAC", "reaction_time"),
+        ("BLK", "blocking"),
+        ("BR AGG", "baserunning_aggression"),
+    )),
+    ("PITCHING", (
+        ("STA", "stamina"),
+        ("H/9", "hits_per_bf"),
+        ("K/9", "k_per_bf"),
+        ("BB/9", "bb_per_bf"),
+        ("HR/9", "hr_per_bf"),
+        ("PCLU", "pitching_clutch"),
+    )),
+    ("PITCHING 2", (
+        ("VEL", "velocity"),
+        ("CTRL", "control"),
+        ("BRK", "movement"),
+    )),
+)
+
+_FEED_POS_OVR_KEYS = (
+    "contact_right", "contact_left", "power_right", "power_left",
+    "plate_vision", "plate_discipline", "batting_clutch",
+    "speed", "fielding_ability", "arm_strength", "arm_accuracy", "reaction_time",
+)
+
+_FEED_PITCH_OVR_KEYS = (
+    "stamina", "hits_per_bf", "k_per_bf", "bb_per_bf", "hr_per_bf",
+    "pitching_clutch", "velocity", "control", "movement",
+)
+
+_FEED_HITTER_BOOST_KEYS = (
+    "contact_right", "contact_left", "power_right", "power_left",
+    "plate_vision", "plate_discipline", "batting_clutch",
+    "bunting_ability", "drag_bunting_ability", "durability",
+    "speed", "baserunning_ability", "baserunning_aggression",
+    "fielding_ability", "arm_strength", "arm_accuracy", "reaction_time", "blocking",
+)
+
+_FEED_PITCHER_BOOST_KEYS = (
+    "stamina", "hits_per_bf", "k_per_bf", "bb_per_bf", "hr_per_bf",
+    "pitching_clutch", "velocity", "control", "movement",
+)
+
+_FEED_PITCHER_SECONDARY_KEYS = ("bunting_ability", "fielding_ability", "arm_strength")
+
+
+def _dd_pos_overall(attrs):
+    vals = [int(attrs.get(k, 65)) for k in _FEED_POS_OVR_KEYS]
+    return max(1, min(99, int(round(sum(vals) / len(vals)))))
+
+
+def _dd_pitch_overall(attrs):
+    vals = [int(attrs.get(k, 65)) for k in _FEED_PITCH_OVR_KEYS]
+    return max(1, min(99, int(round(sum(vals) / len(vals)))))
+
+
 def _feed_execute(profile, params, catalog_items=None):
+    params = params or {}
+    raw_do = str(params.get("display_only", "") or "").strip().lower()
+    display_only = raw_do in ("1", "true", "yes")
     raw_ids = str(
         params.get("players")
         or params.get("card_ids")
@@ -9464,38 +9875,125 @@ def _feed_execute(profile, params, catalog_items=None):
     inv = profile.data.setdefault("inventory", {})
     squad_ids = _in_squad_ids(profile)
     dd_plr = profile.data.get("dd_player")
-    if not dd_plr:
-        dd_plr = _create_or_update_dd_player(profile, {}, catalog_items=catalog_items)
+    if not isinstance(dd_plr, dict):
+        if display_only:
+            dd_plr = _make_card(DD_PLAYER_ID, "Dynasty", "Star", "SS", 70, rarity=1, team_id=30, is_pitcher=False)
+            dd_plr["id"] = DD_PLAYER_ID
+            dd_plr["roster_player_id"] = DD_PLAYER_ROSTER_ID
+            dd_plr["is_dd_player"] = True
+        else:
+            dd_plr = _create_or_update_dd_player(profile, {}, catalog_items=catalog_items)
     base = _ensure_dd_player_base_attrs(dd_plr)
-    boost = 0
+
+    all_keys = {key for _, items in _FEED_RESULT_PAGES for _, key in items}
+    before_attrs = {}
+    for k in all_keys:
+        if k in base:
+            before_attrs[k] = max(0, min(99, int(base.get(k, 65))))
+        else:
+            before_attrs[k] = max(0, min(99, int(dd_plr.get(k, 65))))
+    after_attrs = dict(before_attrs)
+
+    remaining_qty = {}
+    matched = []
     for fid in feed_ids:
-        card = inv.get(fid)
-        if not card or int(fid) in squad_ids or card.get("is_dd_player"):
+        inv_key = None
+        card = None
+        if fid in inv:
+            inv_key = fid
+            card = inv[fid]
+        else:
+            for cid_k, c in inv.items():
+                if str(c.get("id", "")) == fid or str(c.get("roster_player_id", "")) == fid:
+                    inv_key = cid_k
+                    card = c
+                    break
+        if not card or inv_key is None or int(inv_key) in squad_ids or card.get("is_dd_player"):
             continue
-        ovr = int(card.get("ovr", 65))
-        boost += max(1, (ovr - 55) // 10)
-        qty = int(card.get("quantity", 1))
-        if qty > 1:
-            card["quantity"] = qty - 1
+        avail = remaining_qty.get(inv_key, int(card.get("quantity", 1)))
+        if avail <= 0:
+            continue
+        remaining_qty[inv_key] = avail - 1
+        matched.append((inv_key, card))
+
+        card_boost = max(1, (int(card.get("ovr", 65)) - 55) // 10)
+        if _is_pitcher_card(card):
+            for k in _FEED_PITCHER_BOOST_KEYS:
+                after_attrs[k] = min(99, after_attrs[k] + card_boost)
+            sec_boost = max(1, card_boost // 2)
+            for k in _FEED_PITCHER_SECONDARY_KEYS:
+                after_attrs[k] = min(99, after_attrs[k] + sec_boost)
         else:
-            inv.pop(fid, None)
-    if boost > 0:
-        if _is_pitcher_card(dd_plr):
-            targets = ("ovr", "stamina", "pitching_clutch", "hits_per_bf", "hr_per_bf", "k_per_bf", "bb_per_bf", "control", "velocity", "movement")
-        else:
-            targets = ("ovr", "contact_left", "contact_right", "power_left", "power_right", "plate_vision", "plate_discipline", "batting_clutch", "speed", "fielding_ability", "arm_strength", "arm_accuracy", "reaction_time", "stamina", "hits_per_bf", "k_per_bf")
-        for attr in targets:
-            base[attr] = min(99, int(base.get(attr, 70)) + boost)
+            for k in _FEED_HITTER_BOOST_KEYS:
+                after_attrs[k] = min(99, after_attrs[k] + card_boost)
+
+    pos_before = _dd_pos_overall(before_attrs)
+    pos_after = _dd_pos_overall(after_attrs)
+    pitch_before = _dd_pitch_overall(before_attrs)
+    pitch_after = _dd_pitch_overall(after_attrs)
+
+    best_pos = str(dd_plr.get("display_position") or dd_plr.get("position") or "SS").strip().upper()
+    if best_pos in ("P", "SP", "RP", "CP", ""):
+        best_pos = "1B"
+
+    if not display_only and matched:
+        for inv_key, _ in matched:
+            card = inv.get(inv_key)
+            if not card:
+                continue
+            qty = int(card.get("quantity", 1))
+            if qty > 1:
+                card["quantity"] = qty - 1
+            else:
+                inv.pop(inv_key, None)
+        for k, v in after_attrs.items():
+            if v != before_attrs[k]:
+                base[k] = v
+        base["ovr"] = max(1, min(99, max(int(base.get("ovr", 70)), pos_after, pitch_after)))
         profile.data["dd_player"] = dd_plr
         _recompute_dd_player_effective_attrs(profile, catalog_items=catalog_items)
         profile.save()
-    return _player_card_xml(dd_plr, "arena_player")
+
+    player_el = elem("player", {
+        "first_name": str(dd_plr.get("first_name", "Dynasty")),
+        "last_name": str(dd_plr.get("last_name", "Star")),
+        "roster_player_id": int(dd_plr.get("id", DD_PLAYER_ID)),
+        "arena_team_id": int(profile.player_id),
+    })
+    stats_el = elem("stats", {
+        "best_pos": best_pos,
+        "pos_rank_before": pos_before,
+        "pos_rank_after": pos_after,
+        "pitch_rank_before": pitch_before,
+        "pitch_rank_after": pitch_after,
+    })
+    page_nodes = []
+    for page_name, items in _FEED_RESULT_PAGES:
+        attr_nodes = []
+        for label, key in items:
+            old_val = before_attrs[key]
+            new_val = after_attrs[key]
+            delta = max(0, new_val - old_val)
+            attr_nodes.append(elem("attrib", {
+                "name": label,
+                "attr": old_val,
+                "levels_up": f"+{delta}" if delta > 0 else "",
+                "prog_old": old_val,
+                "prog_current": new_val,
+                "prog_total": 99,
+            }))
+        page_nodes.append(elem("page", {"name": page_name}, "".join(attr_nodes)))
+    pages_el = elem("pages", {"count": len(page_nodes)}, "".join(page_nodes))
+    return player_el + stats_el + pages_el
 
 
 def _equipped_items_xml(profile):
     eq = profile.data.setdefault("equipped_items", {str(i): 0 for i in range(1, 14)})
     owned = profile.data.get("items", {})
-    attrs = {f"item_id_{s}": int(eq.get(str(s), 0)) for s in range(1, 14)}
+    attrs = {
+        f"item_id_{s}": (int(eq.get(str(s + 1), 0) or 0) if int(eq.get(str(s + 1), 0) or 0) > 0 else -1)
+        for s in range(13)
+    }
     rows = []
     for iid, it in owned.items():
         it_attrs = {
@@ -9503,7 +10001,7 @@ def _equipped_items_xml(profile):
             "item_id": int(it.get("item_id", iid)),
             "type_id": int(it.get("type_id", 2)),
             "name": it.get("name", ""),
-            "texture_name": it.get("texture_name", "UnknownItem"),
+            "texture_name": _resolve_item_texture_name(it.get("texture_name", "UnknownItem")),
             "rarity_id": int(it.get("rarity_id", 1)),
             "quantity": int(it.get("quantity", 1)),
         }
@@ -9593,9 +10091,32 @@ def handle_dd_route(route, profile, params, files, catalog_items=None, roster_pl
                  "arena_team.entitlement", "arena_team.view_budget"):
         return team_xml(profile)
 
-    if route == "arena_team.view_player":
+    if route in ("arena_team.view_player", "arena_player.view"):
+        req_id = 0
+        for key in ("item_mlb_player_id", "arena_player_id", "id", "roster_player_id", "player_id", "roster_id", "item_id"):
+            val = bounded_int(params.get(key, 0), 0, minimum=-2147483648)
+            if val != 0:
+                req_id = val
+                break
         card = _resolve_card_any(profile, params, roster_players=roster_players)
         if not card:
+            if req_id != 0:
+                fallback_card = {
+                    "id": req_id,
+                    "roster_player_id": req_id,
+                    "first_name": "Player",
+                    "last_name": str(req_id),
+                    "position": "1B",
+                    "ovr": 70,
+                }
+                return elem(
+                    "arena_player",
+                    {
+                        **_arena_player_attrs(fallback_card, is_active=False),
+                        "attribute_names": "|".join(ARENA_ATTRIBUTE_NAMES),
+                        "stat_names": "energy",
+                    },
+                )
             return elem("arena_player")
         app_dict = card.get("appearance_dict")
         app_keys = [str(k) for k in app_dict.keys()] if isinstance(app_dict, dict) and app_dict else None
@@ -9606,6 +10127,8 @@ def handle_dd_route(route, profile, params, files, catalog_items=None, roster_pl
         }
         if app_keys:
             attrs["appearance_names"] = "|".join(app_keys)
+        if route == "arena_player.view" and req_id != 0 and ("item_mlb_player_id" in params or int(attrs.get("id", 0)) <= 0):
+            attrs["id"] = req_id
         return elem("arena_player", attrs)
 
     if route == "arena_team_stats.view":
@@ -9635,7 +10158,10 @@ def handle_dd_route(route, profile, params, files, catalog_items=None, roster_pl
         group = params.get("type", params.get("group", "lineup" if route != "arena_pitching_rotation.assign_player" else "starters"))
         slot = bounded_int(params.get("slot", params.get("slot_to", 0)), 0)
         item_id = bounded_int(
-            params.get("roster_id", params.get("player_id", params.get("arena_player_id", params.get("item_id", 0)))),
+            params.get(
+                "item_mlb_player_id",
+                params.get("roster_id", params.get("player_id", params.get("arena_player_id", params.get("item_id", 0)))),
+            ),
             0,
             minimum=-1,
         )
@@ -9735,9 +10261,32 @@ def handle_dd_route(route, profile, params, files, catalog_items=None, roster_pl
 
     if route == "arena_player.create_picks":
         gid = bounded_int(params.get("game_id", 0), 0)
+        req_uuid = str(params.get("uuid") or params.get("game_uuid") or "").strip()
         games = profile.data.get("games", [])
-        match = next((g for g in games if g.get("id") == gid), None) if gid else (games[-1] if games else None)
-        skill_level = params.get("skill_level") or (match.get("skill_level") if match else None)
+        match = None
+        if req_uuid:
+            match = next((g for g in games if str(g.get("game_uuid") or "") == req_uuid), None)
+        if match is None and gid:
+            match = next((g for g in games if g.get("id") == gid), None)
+        if match is None and games:
+            match = games[-1]
+        if match is not None and (
+            match.get("did_quit")
+            or match.get("forfeit")
+            or match.get("friendly_quit")
+            or match.get("is_complete") is False
+        ):
+            # MLB 16's service parser (func_00752C60) only sets tx state=4 (ERROR) when
+            # <status><id> starts with '-' (0x2D). With dd_GameRewards configured as
+            # `bail_screen no_warn`, status_id=-1 silently exits dd_GameRewards cleanly.
+            return ("", -1, "No post-game reward for quit or incomplete game.")
+        raw_skill = params.get("skill_level")
+        if raw_skill is not None and str(raw_skill).strip() != "":
+            skill_level = raw_skill
+        elif match is not None and match.get("skill_level") is not None:
+            skill_level = match.get("skill_level")
+        else:
+            skill_level = None
         won = bool(match.get("won", True)) if match else True
         candidates, winner_idx, last_idx = profile.create_postgame_picks(
             roster_players=roster_players, skill_level=skill_level, won=won
@@ -9960,9 +10509,16 @@ def handle_dd_route(route, profile, params, files, catalog_items=None, roster_pl
         return elem("extra_innings", {"count": len(games)}, rows)
 
     if route == "arena_game.summary":
+        req_uuid = str(params.get("uuid") or params.get("game_uuid") or "").strip()
         gid = bounded_int(params.get("id", params.get("game_id", 0)), 0)
         games = profile.data.get("games", [])
-        match = next((g for g in games if g.get("id") == gid), None) if gid else (games[-1] if games else None)
+        match = None
+        if req_uuid:
+            match = next((g for g in games if str(g.get("game_uuid") or "") == req_uuid), None)
+        if match is None and gid:
+            match = next((g for g in games if g.get("id") == gid), None)
+        if match is None and games:
+            match = games[-1]
         return _game_summary_xml(profile, match, roster_players=roster_players)
 
     if route == "arena_game.details":
@@ -10065,18 +10621,33 @@ def _grant_standard_pack(profile, pack_id=10081):
     }
 
 
+def _time_till_daily_reset_str(now_utc=None):
+    now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    next_reset = (now + datetime.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    rem_secs = max(60, int((next_reset - now).total_seconds()))
+    hours = rem_secs // 3600
+    mins = (rem_secs % 3600) // 60
+    return f"{hours} HRS {mins} MINS" if hours > 0 else f"{mins} MINS"
+
+
 def check_daily_login_xml(profile, roster_players=None, catalog_items=None, today_str=None):
     """Build mlb_login.check_daily response (func_001EF4F8 / DailyLogin_HasRewards)."""
     today = today_str or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     dl = profile.data.setdefault("daily_login", default_daily_login())
+    reset_str = _time_till_daily_reset_str()
     if dl.get("last_claim_date") == today:
         stamps = max(0, min(9, int(dl.get("stamps", 0))))
+        stamp_index = max(0, min(8, stamps - 1))
         return (
             elem("login_data", {
                 "is_first_login": "false",
                 "is_daily_login": "false",
                 "stamps": stamps,
                 "stamp_count": stamps,
+                "login_stamp_index": stamp_index,
+                "time_till_daily_reset": reset_str,
+                "reward_pack_texture_name": "16_standardpack",
+                "loyalty_reward_tab": 0,
                 "consecutive_days": stamps,
                 "daily_logins": stamps,
                 "login_count": int(dl.get("total_claims", 0)),
@@ -10087,6 +10658,7 @@ def check_daily_login_xml(profile, roster_players=None, catalog_items=None, toda
         )
 
     stamps = (max(0, int(dl.get("stamps", 0))) % 9) + 1
+    stamp_index = max(0, min(8, stamps - 1))
     dl["stamps"] = stamps
     dl["last_claim_date"] = today
     dl["total_claims"] = int(dl.get("total_claims", 0)) + 1
@@ -10115,6 +10687,10 @@ def check_daily_login_xml(profile, roster_players=None, catalog_items=None, toda
             "is_daily_login": "true",
             "stamps": stamps,
             "stamp_count": stamps,
+            "login_stamp_index": stamp_index,
+            "time_till_daily_reset": reset_str,
+            "reward_pack_texture_name": "16_standardpack",
+            "loyalty_reward_tab": 0,
             "consecutive_days": stamps,
             "daily_logins": stamps,
             "login_count": int(dl["total_claims"]),

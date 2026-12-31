@@ -87,8 +87,9 @@ enum HitId {
     ID_VSYNC,
     ID_UNLOCK_FPS,
     ID_FULLSCREEN,
-    ID_RES0,                  // ..ID_RES0+4
-    ID_ANISO0 = ID_RES0 + 8,  // ..ID_ANISO0+4
+    ID_RES0,                     // ..ID_RES0+4
+    ID_OUTRES0 = ID_RES0 + 8,    // ..ID_OUTRES0+4
+    ID_ANISO0 = ID_OUTRES0 + 8,  // ..ID_ANISO0+4
     ID_LAUNCH = ID_ANISO0 + 8,
     ID_LOG,
     ID_TAB_PLAY,
@@ -115,7 +116,8 @@ struct State {
     bool vsync = true;
     bool unlockFps = false;
     bool fullscreen = false;
-    int resIdx = 0;    // 1280x720
+    int resIdx = 0;    // 1280x720 (internal render resolution)
+    int outResIdx = 0; // 1280x720 (output window resolution)
     int anisoIdx = 3;  // 8x, the runtime's own default
 
     // derived by validate()
@@ -514,6 +516,18 @@ static void LoadSettings() {
             if (res == wh || res == kResLabel[i]) g.resIdx = i;
         }
     }
+    {
+        std::wstring outRes = IniGet(L"output_resolution", L"");
+        if (outRes.empty()) {
+            g.outResIdx = g.resIdx;
+        } else {
+            g.outResIdx = g.resIdx;
+            for (int i = 0; i < 5; i++) {
+                std::wstring wh = std::to_wstring(kResW[i]) + L"x" + std::to_wstring(kResH[i]);
+                if (outRes == wh || outRes == kResLabel[i]) g.outResIdx = i;
+            }
+        }
+    }
     int a = _wtoi(IniGet(L"anisotropy", L"8").c_str());
     g.anisoIdx = 3;
     for (int i = 0; i < 5; i++)
@@ -526,6 +540,7 @@ static void SaveSettings() {
     IniSet(L"unlock_fps", g.unlockFps ? L"1" : L"0");
     IniSet(L"fullscreen", g.fullscreen ? L"1" : L"0");
     IniSet(L"resolution", std::to_wstring(kResW[g.resIdx]) + L"x" + std::to_wstring(kResH[g.resIdx]));
+    IniSet(L"output_resolution", std::to_wstring(kResW[g.outResIdx]) + L"x" + std::to_wstring(kResH[g.outResIdx]));
     IniSet(L"anisotropy", std::to_wstring(kAniso[g.anisoIdx]));
 }
 
@@ -933,8 +948,8 @@ static void Launch() {
     }
     setv(L"PS3RECOMP_ANISO", std::to_wstring(kAniso[g.anisoIdx]));
     setv(L"PS3RECOMP_RENDER_WIDTH", std::to_wstring(kResW[g.resIdx]));
-    setv(L"PS3_WINDOW_WIDTH", std::to_wstring(kResW[g.resIdx]));
-    setv(L"PS3_WINDOW_HEIGHT", std::to_wstring(kResH[g.resIdx]));
+    setv(L"PS3_WINDOW_WIDTH", std::to_wstring(kResW[g.outResIdx]));
+    setv(L"PS3_WINDOW_HEIGHT", std::to_wstring(kResH[g.outResIdx]));
     if (g.fullscreen) setv(L"PS3_FULLSCREEN", L"1");
     else delv(L"PS3_FULLSCREEN");
     delv(L"PS3RECOMP_TEX_MIPS");
@@ -1264,8 +1279,14 @@ static void PaintPlay(Graphics& gr, int pw, int ph) {
 
     const float m = 32;
     Text(gr, L"MLB 16", RectF(m, kH - 140, 500, 56), 44, Color(255, 255, 255, 255), true);
+    std::wstring resText = g.fullscreen
+                               ? std::wstring(kResDesc[g.resIdx]) + L" Fullscreen"
+                               : (g.resIdx == g.outResIdx
+                                      ? std::wstring(kResDesc[g.resIdx])
+                                      : L"Render " + std::wstring(kResLabel[g.resIdx]) + L" \u2192 Output " +
+                                            kResLabel[g.outResIdx]);
     std::wstring sub = L"The Show \u2022 " + std::wstring(kTitleId) + L" \u2022 Direct3D 12 \u2022 " +
-                       kResDesc[g.resIdx] + (g.fullscreen ? L" Fullscreen" : L"") + L" \u2022 VSync " +
+                       resText + L" \u2022 VSync " +
                        ((g.vsync && !g.unlockFps) ? L"On" : L"Off") +
                        (g.unlockFps ? L" \u2022 Unlocked FPS" : L"") +
                        L" \u2022 Anisotropic " + kAnisoLabel[g.anisoIdx];
@@ -1346,7 +1367,7 @@ static void PaintSettings(Graphics& gr) {
     }
 
     // Graphics
-    RectF c3(rx, top, rw, 240);
+    RectF c3(rx, top, rw, 282);
     Card(gr, c3, L"GRAPHICS");
     Text(gr, L"Direct3D 12", RectF(rx + 18, c3.Y + 12, rw - 36, 20), 12, cMuted, false, StringAlignmentFar);
     float gy = c3.Y + 40;
@@ -1356,7 +1377,7 @@ static void PaintSettings(Graphics& gr) {
     gy += 38;
     Toggle(gr, RectF(rx + 18, gy, rw - 36, 36), L"Fullscreen", L"Borderless fullscreen on the current display", g.fullscreen, ID_FULLSCREEN);
     gy += 38;
-    Text(gr, L"Resolution", RectF(rx + 18, gy, 130, 20), 13, cText);
+    Text(gr, L"Render resolution", RectF(rx + 18, gy, 130, 20), 13, cText);
     Text(gr, kResDesc[g.resIdx], RectF(rx + 18, gy + 18, 130, 16), 11, cMuted);
     {
         float sw = 44, gap = 4, total = 5 * sw + 4 * gap;
@@ -1370,6 +1391,23 @@ static void PaintSettings(Graphics& gr) {
             Text(gr, kResLabel[i], r, 12, cText, sel, StringAlignmentCenter, false, false,
                  StringAlignmentCenter);
             AddHit(r, ID_RES0 + i);
+        }
+    }
+    gy += 42;
+    Text(gr, L"Output resolution", RectF(rx + 18, gy, 145, 20), 13, cText);
+    Text(gr, g.fullscreen ? L"Display native (Fullscreen)" : kResDesc[g.outResIdx], RectF(rx + 18, gy + 18, 150, 16), 11, cMuted);
+    {
+        float sw = 44, gap = 4, total = 5 * sw + 4 * gap;
+        float x = rx + rw - 18 - total;
+        for (int i = 0; i < 5; i++) {
+            RectF r(x + i * (sw + gap), gy + 4, sw, 28);
+            bool sel = g.outResIdx == i;
+            bool hot = g.hover == ID_OUTRES0 + i;
+            FillRR(gr, r, 7, sel ? cAccent : hot ? cBtnHi : cBtn);
+            StrokeRR(gr, r, 7, sel ? cAccentHi : cBorder);
+            Text(gr, kResLabel[i], r, 12, cText, sel, StringAlignmentCenter, false, false,
+                 StringAlignmentCenter);
+            AddHit(r, ID_OUTRES0 + i);
         }
     }
     gy += 42;
@@ -1515,6 +1553,9 @@ static void OnClick(int id) {
         default:
             if (id >= ID_RES0 && id < ID_RES0 + 5) {
                 g.resIdx = id - ID_RES0;
+                SaveSettings();
+            } else if (id >= ID_OUTRES0 && id < ID_OUTRES0 + 5) {
+                g.outResIdx = id - ID_OUTRES0;
                 SaveSettings();
             } else if (id >= ID_ANISO0 && id < ID_ANISO0 + 5) {
                 g.anisoIdx = id - ID_ANISO0;

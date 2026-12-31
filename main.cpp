@@ -252,7 +252,7 @@ static void apply_window_resolution_win32(void)
     int fullscreen = (fs_env && atoi(fs_env) != 0) ? 1 : 0;
     int req_w = w_env ? atoi(w_env) : 0;
     int req_h = h_env ? atoi(h_env) : 0;
-    if (!fullscreen && (req_w <= 0 || req_h <= 0 || (req_w == WINDOW_WIDTH && req_h == WINDOW_HEIGHT)))
+    if (!fullscreen && (req_w <= 0 || req_h <= 0))
         return;
 
     FindD3D12WindowCtx ctx = { NULL };
@@ -274,6 +274,12 @@ static void apply_window_resolution_win32(void)
                      SWP_FRAMECHANGED | SWP_NOACTIVATE);
         return;
     }
+
+    RECT cur_rc = {};
+    if (GetClientRect(ctx.hwnd, &cur_rc) &&
+        (cur_rc.right - cur_rc.left) == req_w &&
+        (cur_rc.bottom - cur_rc.top) == req_h)
+        return;
 
     RECT wr = { 0, 0, (LONG)req_w, (LONG)req_h };
     DWORD style   = (DWORD)GetWindowLongPtrA(ctx.hwnd, GWL_STYLE);

@@ -10,6 +10,7 @@ packaged inside live_roster.zip -> roster.dat.
 
 import hashlib
 import struct
+import unicodedata
 import uuid
 import zipfile
 from pathlib import Path
@@ -195,7 +196,11 @@ _MINOR_TO_MLB_TEAM = {
 
 
 def _clean_actionshot_part(text):
-    return str(text or "").translate(_ACTIONSHOT_STRIP)
+    norm = "".join(
+        ch for ch in unicodedata.normalize("NFKD", str(text or ""))
+        if not unicodedata.combining(ch)
+    )
+    return norm.translate(_ACTIONSHOT_STRIP)
 
 
 def _parse_roster_team_map(rosters_bin):

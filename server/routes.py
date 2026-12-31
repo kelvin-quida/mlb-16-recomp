@@ -3,6 +3,7 @@
 import base64
 import datetime
 import hashlib
+import re
 import uuid
 
 from dd import check_daily_login_xml, get_xi_cpu_team, handle_dd_route, load_catalog_items, load_item_metadata_xml
@@ -458,20 +459,57 @@ class Router:
             "collection_boost": "0.0",
         })
 
-    def _universal_profile_xml(self):
-        universal_profile_el = elem("universal_profile", {
+    def _universal_profile_node_xml(self):
+        from dd_mlb16 import _ensure_factions_state, _xp_level_stats
+
+        fstate = _ensure_factions_state(self.profile)
+        captains = fstate.get("captains") or {}
+        active_idx = max(0, min(5, int(fstate.get("active_faction_id", 1)) - 1))
+        faction_attrs = {}
+        sum_cap_levels = 0
+        sum_cap_xp = 0
+        active_prog = 0
+        active_cur = 0
+        active_next = 500
+        for idx in range(6):
+            cap = captains.get(str(idx + 1)) or {}
+            cxp = max(0, int(cap.get("xp", 0)))
+            clvl, cprog, ccur, cnext = _xp_level_stats(cxp)
+            sum_cap_levels += clvl
+            sum_cap_xp += cxp
+            faction_attrs[f"faction_{idx}_level"] = clvl
+            faction_attrs[f"faction_{idx}_xp"] = cxp
+            faction_attrs[f"client_faction_{idx}_xp"] = cxp
+            faction_attrs[f"faction_{idx}_cur_level_xp"] = ccur
+            faction_attrs[f"faction_{idx}_next_level_xp"] = cnext
+            faction_attrs[f"faction_{idx}_level_prog"] = cprog
+            if idx == active_idx:
+                active_prog = cprog
+                active_cur = ccur
+                active_next = cnext
+        total_xp = max(0, int(self.profile.data.get("profile_xp", 0)), sum_cap_xp)
+        attrs = {
             "player_id": self.profile.player_id,
             "username": self.profile.username,
             "rating": self.profile.data.get("rating", 1500),
             "currency": self.profile.stubs,
             "client_currency_wallet_purchased": 0,
             "client_currency_wallet_earned": self.profile.stubs,
-            "xp": 0,
-            "level": 1,
-            "level_prog": 0,
-            "cur_level_xp": 0,
-            "next_level_xp": 1000,
-        })
+            "xp": total_xp,
+            "client_xp": total_xp,
+            "level": sum_cap_levels,
+            "level_prog": active_prog,
+            "cur_level_xp": active_cur,
+            "next_level_xp": active_next,
+            "cur_faction": active_idx,
+            "faction_tickets": self.profile.tickets,
+            "client_faction_tickets": self.profile.tickets,
+        }
+        attrs.update(faction_attrs)
+        return elem("universal_profile", attrs)
+
+    def _universal_profile_xml(self):
+        universal_profile_el = self._universal_profile_node_xml()
         screens = self.profile.get_tutorial_screens()
         screen_children = "".join(elem("screen", {"name": name}) for name in screens)
         tutorial_screens_el = elem("tutorial_screens", children=screen_children)
@@ -577,6 +615,16 @@ class Router:
                     raw_data = files["data"].get("data")
                 if raw_data:
                     self.profile.merge_tutorial_screens_from_xml(raw_data)
+                    raw_text = raw_data.decode("utf-8", errors="ignore") if isinstance(raw_data, (bytes, bytearray)) else str(raw_data)
+                    m_fac = re.search(r'\bcur_faction\s*=\s*"(\d+)"', raw_text)
+                    if m_fac:
+                        cf = int(m_fac.group(1))
+                        if 0 <= cf <= 5:
+                            from dd_mlb16 import _ensure_factions_state
+
+                            fstate = _ensure_factions_state(self.profile)
+                            fstate["active_faction_id"] = cf + 1
+                            self.profile.save()
             return envelope(self._universal_profile_xml()), True
 
         # --- Diamond Dynasty (MLB 16 extensions + shared core) ---
@@ -590,7 +638,57 @@ class Router:
             item_metadata_xml=self.item_metadata_xml,
         )
         if dd_inner is not None:
+            if isinstance(dd_inner, tuple):
+                inner_xml = dd_inner[0]
+                status_id = int(dd_inner[1])
+                msg = dd_inner[2] if len(dd_inner) >= 3 else ("Successful completion." if status_id == 0 else "Error")
+                if status_id == 0 and route in ("mlb_quest.complete", "mlb_quest.advance"):
+                    inner_xml = inner_xml + self._universal_profile_node_xml()
+                return envelope(inner_xml, status_id=status_id, message=msg), True
+            if route in ("mlb_quest.complete", "mlb_quest.advance"):
+                dd_inner = dd_inner + self._universal_profile_node_xml()
             return envelope(dd_inner), True
+
+        # --- HotBar / player lookup / live games / RSS ---
+        if route in (
+            "player.batch_lookup",
+            "player.batch_lookup_for_challenge",
+            "player.hotbar_lookup_for_challenge",
+        ):
+            raw_usernames = str(params.get("usernames", "") or "")
+            requested = [u.strip().lower() for u in raw_usernames.split(",") if u.strip()]
+            local_username = str(self.profile.username)
+            children = ""
+            if requested and local_username.lower() in requested:
+                rating = self.profile.data.get("rating", 1500)
+                children = elem("player", {
+                    "id": self.profile.player_id,
+                    "player_id": self.profile.player_id,
+                    "username": local_username,
+                    "skill_level_name": "All-Star",
+                    "presence": "ONLINE",
+                    "rating": rating,
+                    "elo": rating,
+                })
+            return envelope(elem("players", children=children)), True
+        if route in ("player.info", "player.info_for_challenge"):
+            rating = self.profile.data.get("rating", 1500)
+            return envelope(elem("player", {
+                "id": self.profile.player_id,
+                "player_id": self.profile.player_id,
+                "username": self.profile.username,
+                "elo": rating,
+                "rating": rating,
+                "skill_level_name": "All-Star",
+                "presence": "ONLINE",
+            })), True
+        if route in ("live_games.hotbar", "live_games.ticker", "live_games.tickers", "live_games.games"):
+            date_str = params.get("date") or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+            return envelope(elem("games", {"date": date_str, "count": 0})), True
+        if route in ("rss_item.top_headlines", "rss_item.hotbar_top_headlines"):
+            return envelope(elem("rss_providers", {"count": 0})), True
+        if route == "rss_item.top_headlines_by_provider":
+            return envelope(elem("rss_provider", {"count": 0}) + elem("rss_items", {"count": 0})), True
 
         # --- Cloud saves ---
         if route == "cloud_save.list":
