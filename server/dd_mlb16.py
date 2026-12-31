@@ -1785,6 +1785,7 @@ def _handle_conquest_route(route, profile, params):
         return elem("challenge", {"count": 5, "win_chance_desc": win_chance_desc, "bar_pos": bar_pos}, rows)
 
     if route == "arena_quests.steal_fans_view":
+        diff_names = ("Rookie", "Veteran", "All-Star", "Hall of Fame", "Legend")
         team_xmls = []
         for tid in range(30):
             target_hid = -1
@@ -1806,6 +1807,7 @@ def _handle_conquest_route(route, profile, params):
                     elem("skill", {
                         "id": i,
                         "difficulty": i,
+                        "skill_name": diff_names[i],
                         "value": min(i + 1, fans),
                         "terr_id": target_hid,
                     })
@@ -1816,12 +1818,13 @@ def _handle_conquest_route(route, profile, params):
                     elem("skill", {
                         "id": i,
                         "difficulty": i,
+                        "skill_name": diff_names[i],
                         "value": 0,
                         "terr_id": -1,
                     })
                     for i in range(5)
                 )
-            team_xmls.append(elem("team", {"id": tid}, skills))
+            team_xmls.append(elem("team", {"id": tid, "aux": fans}, skills))
         return elem("steal_fans", {}, elem("teams", {"count": 30}, "".join(team_xmls)))
 
     if route == "arena_quests.get_connected_capital":
@@ -1909,15 +1912,26 @@ def _handle_conquest_route(route, profile, params):
 GAUNTLET_PRICE = 1500
 
 
+_GAUNTLET_ROUND_RARITIES = (
+    "diamond", "diamond",
+    "gold", "gold", "gold",
+    "silver", "silver", "silver", "silver", "silver", "silver", "silver",
+    "bronze", "bronze", "bronze", "bronze", "bronze", "bronze", "bronze", "bronze",
+    "common", "common", "common", "common", "common",
+)
+assert len(_GAUNTLET_ROUND_RARITIES) == 25
+
+
 def _default_gauntlet_state():
     return {
         "active": False,
         "entry_paid": False,
         "wins": 0,
         "losses": 0,
-        "draft_state": 0,  # 0..25
+        "draft_state": -1,  # -1=not entered, 0..24=drafting, 25=ready to play
         "pick_pool": [],
         "squad": [],
+        "groups": {"lineup": [], "bench": [], "starters": [], "relief": []},
         "rewards_claimed": [],
     }
 
@@ -1927,68 +1941,358 @@ def _ensure_gauntlet_state(profile):
     if not isinstance(st, dict):
         st = _default_gauntlet_state()
         profile.data["gauntlet"] = st
+        return st
+    changed = False
+    if (
+        not st.get("active")
+        and not st.get("entry_paid")
+        and int(st.get("draft_state", 0)) == 0
+        and not st.get("squad")
+    ):
+        st["draft_state"] = -1
+        changed = True
+    if not isinstance(st.get("groups"), dict):
+        st["groups"] = {"lineup": [], "bench": [], "starters": [], "relief": []}
+        changed = True
+    else:
+        for g in ("lineup", "bench", "starters", "relief"):
+            if not isinstance(st["groups"].get(g), list):
+                st["groups"][g] = []
+                changed = True
+    if changed:
+        profile.save()
     return st
 
 
-def _roll_gauntlet_picks(round_idx, roster_players=None, seed=None):
-    rng = random.Random(seed if seed is not None else (round_idx * 7919 + 16))
+def _gauntlet_remaining_rarities(draft_state):
+    idx = max(0, int(draft_state))
+    rem = {"diamond": 0, "gold": 0, "silver": 0, "bronze": 0, "common": 0}
+    for r in _GAUNTLET_ROUND_RARITIES[idx:]:
+        if r in rem:
+            rem[r] += 1
+    return rem
+
+
+def _gauntlet_card_id(card):
+    return int(card.get("id", card.get("roster_player_id", 0)) or 0)
+
+
+def _gauntlet_card_rpid(card):
+    return int(card.get("roster_player_id", card.get("id", 0)) or 0)
+
+
+def _roll_gauntlet_picks(round_idx, roster_players=None, exclude_ids=None, seed=None):
+    rng = random.Random(seed if seed is not None else (int(round_idx) * 7919 + 16))
     pool = list(roster_players or [])
     if not pool:
         return []
-    # Mix tiers by round (rounds 0, 5, 10 guaranteed Diamond/Gold)
-    if round_idx in (0, 1):
-        cand = [p for p in pool if int(p.get("ovr", 0)) >= 90] or pool
-    elif round_idx in (2, 3, 4):
-        cand = [p for p in pool if 85 <= int(p.get("ovr", 0)) < 93] or pool
-    elif round_idx < 14:
-        cand = [p for p in pool if 78 <= int(p.get("ovr", 0)) < 85] or pool
+    excl = {int(x) for x in (exclude_ids or ()) if int(x or 0) != 0}
+    avail = [p for p in pool if _gauntlet_card_rpid(p) not in excl and _gauntlet_card_id(p) not in excl]
+    if len(avail) < 4:
+        avail = pool
+    idx = max(0, min(len(_GAUNTLET_ROUND_RARITIES) - 1, int(round_idx)))
+    tier = _GAUNTLET_ROUND_RARITIES[idx]
+    if tier == "diamond":
+        cand = [p for p in avail if int(p.get("ovr", 0)) >= 93 or int(p.get("rarity_id", 0)) >= 4]
+    elif tier == "gold":
+        cand = [p for p in avail if 85 <= int(p.get("ovr", 0)) <= 92]
+    elif tier == "silver":
+        cand = [p for p in avail if 78 <= int(p.get("ovr", 0)) <= 84]
+    elif tier == "bronze":
+        cand = [p for p in avail if 69 <= int(p.get("ovr", 0)) <= 77]
     else:
-        cand = [p for p in pool if 68 <= int(p.get("ovr", 0)) < 78] or pool
+        cand = [p for p in avail if int(p.get("ovr", 0)) < 69]
+    if len(cand) < 4:
+        seen = {_gauntlet_card_rpid(c) for c in cand}
+        extras = [p for p in avail if _gauntlet_card_rpid(p) not in seen]
+        rng.shuffle(extras)
+        cand = list(cand) + extras
     rng.shuffle(cand)
-    return cand[:4]
+    out = []
+    for p in cand[:4]:
+        c = dict(p)
+        rpid = _gauntlet_card_rpid(c)
+        cid = _gauntlet_card_id(c) or rpid
+        c["id"] = cid
+        c["roster_player_id"] = rpid or cid
+        out.append(c)
+    return out
 
 
 def _gauntlet_pick_xml(card):
-    rpid = int(card.get("roster_player_id", card.get("id", 0)))
-    handle = str(card.get("actionshot_handle", ""))
-    attrs = {
-        "id": int(card.get("id", rpid)),
-        "roster_player_id": rpid,
-        "actionshot_handle": handle,
-        "actionshot_id": int(card.get("actionshot_id", rpid)),
-        "first_name": card.get("first_name", ""),
-        "last_name": card.get("last_name", ""),
-        "name": card.get("name", ""),
-        "position": card.get("display_position", card.get("position", "")),
-        "ovr": int(card.get("ovr", 75)),
-        "rarity_id": min(4, max(0, int(card.get("rarity_id", 1)))),
+    from dd import _card_all_positions_str, _card_ui_attrs, _player_xml
+
+    rpid = _gauntlet_card_rpid(card)
+    cid = _gauntlet_card_id(card) or rpid
+    ui_attrs = _card_ui_attrs(card)
+    handle = ui_attrs["actionshot_handle"]
+    team_id = int(card.get("mlb_team_id", card.get("team_id", 0)))
+    orig_team_id = int(card.get("original_team_id", team_id))
+    extra = {
+        **ui_attrs,
+        "id": cid,
+        "item_mlb_player_id": cid,
+        "roster_id": cid,
+        "roster_player_id": rpid or cid,
+        "rank": int(card.get("rank", card.get("ovr", 75))),
+        "ovr": int(card.get("ovr", card.get("rank", 75))),
+        "display_position": card.get("display_position", card.get("position", "")),
+        "position": card.get("position", card.get("display_position", "")),
         "series_id": int(card.get("series_id", 1337)),
         "i_am_legend": _bool_str(bool(card.get("i_am_legend", False))),
-        "team_id": int(card.get("team_id", 0)),
+        "team_id": team_id,
+        "mlb_team_id": team_id,
+        "original_team_id": orig_team_id,
+        "all_positions": _card_all_positions_str(card),
     }
     if handle:
-        attrs["has_actionshot"] = "true"
-    return elem("card", attrs)
+        extra["has_actionshot"] = "true"
+    return _player_xml(card, "arena_card", extra)
 
 
-def _gauntlet_rewards_xml(wins):
-    milestones = (
-        (2, "Standard Pack", 10081, 0),
-        (6, "Gold Player Card", 0, 1500),
-        (12, "Diamond Player Card", 0, 5000),
-        (20, "Legend Diamond Reward", 0, 15000),
-    )
-    rows = "".join(
-        elem("reward", {
-            "wins": req_w,
-            "name": name,
-            "pack_id": pid,
-            "stubs": stubs,
-            "unlocked": _bool_str(wins >= req_w),
+_GAUNTLET_TIER_TO_SHIELD = {
+    "diamond": 0,
+    "gold": 1,
+    "silver": 2,
+    "bronze": 3,
+    "common": 4,
+}
+
+
+def _gauntlet_picks_response_xml(st):
+    ds = int(st.get("draft_state", -1))
+    wins = int(st.get("wins", 0))
+    losses = int(st.get("losses", 0))
+    pool = st.get("pick_pool", [])
+    round_1based = 0 if ds < 0 else min(25, ds + 1)
+    cur_tier = _GAUNTLET_ROUND_RARITIES[max(0, min(len(_GAUNTLET_ROUND_RARITIES) - 1, ds))]
+    shield_idx = _GAUNTLET_TIER_TO_SHIELD.get(cur_tier, 0)
+    rem_rarities = _gauntlet_remaining_rarities(ds)
+    picks_xml = "".join(_gauntlet_pick_xml(c) for c in pool)
+    return (
+        elem("arena_cards", {
+            "count": len(pool),
+            "draft_state": ds,
+            "wins": wins,
+            "losses": losses,
+        }, picks_xml)
+        + elem("draft_state", {"draft_round": round_1based})
+        + elem("eabezmx", {
+            "pdbd1zxz": shield_idx,  # ui_hash == 0xc11e1a1e (active rarity shield 0..4: Diamond..Common)
+            "round": round_1based,
+            **rem_rarities,
         })
-        for req_w, name, pid, stubs in milestones
     )
-    return elem("rewards", {"wins": wins, "count": len(milestones)}, rows)
+
+
+def _gauntlet_sync_groups(st):
+    from dd import _card_pos_code, _is_pitcher_card
+
+    squad = st.get("squad", [])
+    groups = st.setdefault("groups", {"lineup": [], "bench": [], "starters": [], "relief": []})
+    for g in ("lineup", "bench", "starters", "relief"):
+        groups.setdefault(g, [])
+    by_id = {_gauntlet_card_id(c): c for c in squad if _gauntlet_card_id(c)}
+    # Prune stale IDs
+    for g in ("lineup", "bench", "starters", "relief"):
+        groups[g] = [int(cid) for cid in groups[g] if int(cid) in by_id]
+    placed = {cid for g in ("lineup", "bench", "starters", "relief") for cid in groups[g]}
+    used_pos = {
+        _card_pos_code(by_id[cid])
+        for cid in groups["lineup"]
+        if cid in by_id and 1 <= _card_pos_code(by_id[cid]) <= 8
+    }
+    for card in squad:
+        cid = _gauntlet_card_id(card)
+        if not cid or cid in placed:
+            continue
+        if _is_pitcher_card(card):
+            disp = str(card.get("display_position", card.get("position", "SP"))).strip().upper()
+            if disp == "SP":
+                if len(groups["starters"]) < 5:
+                    groups["starters"].append(cid)
+                else:
+                    groups["relief"].append(cid)
+            else:
+                if len(groups["relief"]) < 7:
+                    groups["relief"].append(cid)
+                else:
+                    groups["starters"].append(cid)
+        else:
+            pcode = _card_pos_code(card)
+            if len(groups["lineup"]) < 8 and (pcode not in used_pos or len(groups["lineup"]) < 8):
+                groups["lineup"].append(cid)
+                if 1 <= pcode <= 8:
+                    used_pos.add(pcode)
+            else:
+                groups["bench"].append(cid)
+        placed.add(cid)
+
+
+def _gauntlet_compute_stats(st):
+    from dd import _clamp_stat, _is_pitcher_card
+
+    groups = st.get("groups", {})
+    by_id = {_gauntlet_card_id(c): c for c in st.get("squad", []) if _gauntlet_card_id(c)}
+    hitter_weighted = []
+    for group_name, weight in (("lineup", 2), ("bench", 1)):
+        for cid in groups.get(group_name, []):
+            card = by_id.get(int(cid))
+            if card:
+                hitter_weighted.append((card, weight))
+    pitcher_cards = []
+    for group_name in ("starters", "relief"):
+        for cid in groups.get(group_name, []):
+            card = by_id.get(int(cid))
+            if card:
+                pitcher_cards.append(card)
+    if not hitter_weighted and not pitcher_cards:
+        for card in st.get("squad", []):
+            if _is_pitcher_card(card):
+                pitcher_cards.append(card)
+            else:
+                hitter_weighted.append((card, 1))
+    if hitter_weighted:
+        total_w = sum(w for _, w in hitter_weighted)
+        con = sum(((float(c.get("contact_left", 0)) + float(c.get("contact_right", 0))) / 2.0) * w for c, w in hitter_weighted) / total_w
+        pwr = sum(((float(c.get("power_left", 0)) + float(c.get("power_right", 0))) / 2.0) * w for c, w in hitter_weighted) / total_w
+        spd = sum(float(c.get("speed", 0)) * w for c, w in hitter_weighted) / total_w
+        defn = sum(
+            (
+                (
+                    float(c.get("fielding_ability", 0))
+                    + float(c.get("arm_strength", 0))
+                    + float(c.get("arm_accuracy", 0))
+                    + float(c.get("reaction_time", 0))
+                )
+                / 4.0
+            )
+            * w
+            for c, w in hitter_weighted
+        ) / total_w
+    else:
+        con = pwr = spd = defn = 0.0
+    pit = (sum(float(c.get("ovr", 0)) for c in pitcher_cards) / len(pitcher_cards)) if pitcher_cards else 0.0
+    all_cards = [c for c, _ in hitter_weighted] + pitcher_cards
+    ovr = (sum(float(c.get("ovr", 0)) for c in all_cards) / len(all_cards)) if all_cards else 0.0
+    return {
+        "con": _clamp_stat(con),
+        "pwr": _clamp_stat(pwr),
+        "spd": _clamp_stat(spd),
+        "def": _clamp_stat(defn),
+        "pit": _clamp_stat(pit),
+        "ovr": _clamp_stat(ovr),
+    }
+
+
+def _gauntlet_lineup_xml(profile):
+    from dd import (
+        _POS_VAL_TO_NAME,
+        _RELIEF_DISPLAY_ORDERS,
+        _card_all_positions_str,
+        _card_ui_attrs,
+        _lineup_slot_pos_value,
+        _player_xml,
+    )
+
+    st = _ensure_gauntlet_state(profile)
+    _gauntlet_sync_groups(st)
+    by_id = {_gauntlet_card_id(c): c for c in st.get("squad", []) if _gauntlet_card_id(c)}
+    groups = st.get("groups", {})
+    group_chunks = []
+    used_lineup_pos = set()
+    for group_name in ("lineup", "bench", "starters", "relief"):
+        ids = groups.get(group_name, [])
+        items_xml = []
+        for idx, cid in enumerate(ids):
+            card = by_id.get(int(cid))
+            if not card:
+                continue
+            pos_val = _lineup_slot_pos_value(group_name, card, used_lineup_pos)
+            rpid = _gauntlet_card_rpid(card) or int(cid)
+            ui_attrs = _card_ui_attrs(card)
+            display_order = (
+                _RELIEF_DISPLAY_ORDERS[idx]
+                if group_name == "relief" and idx < len(_RELIEF_DISPLAY_ORDERS)
+                else str(idx + 1)
+            )
+            hand_col = ui_attrs["throw_hand"] if group_name in ("starters", "relief") else ui_attrs["bat_hand"]
+            if group_name == "lineup" and 1 <= pos_val <= 9:
+                disp_pos = _POS_VAL_TO_NAME.get(pos_val, card.get("position", "1B"))
+            else:
+                disp_pos = card.get("display_position", card.get("role") or card.get("position", "1B"))
+            items_xml.append(_player_xml(card, "position", {
+                "slot": idx,
+                "is_active": 1,
+                "id": int(cid),
+                "roster_id": int(cid),
+                "roster_player_id": rpid,
+                "pos_value": pos_val,
+                "in_squad": 1,
+                "display_position": disp_pos,
+                "display_order": display_order,
+                "bat_hand": hand_col,
+                "throw_hand": ui_attrs["throw_hand"],
+                "team": ui_attrs["team"],
+                "mlb_team_color": ui_attrs["mlb_team_color"],
+                "rarity_id": ui_attrs["rarity_id"],
+                "legend": ui_attrs["legend"],
+                "actionshot_handle": ui_attrs["actionshot_handle"],
+                "actionshot_id": ui_attrs["actionshot_id"],
+                "rank": int(card.get("rank", card.get("ovr", 75))),
+                "all_positions": _card_all_positions_str(card),
+                "mlb_team_id": int(card.get("mlb_team_id", card.get("team_id", 0))),
+                "original_team_id": int(card.get("original_team_id", card.get("team_id", 0))),
+            }))
+        group_chunks.append(elem(group_name, {"count": len(items_xml)}, "".join(items_xml)))
+    stats = _gauntlet_compute_stats(st)
+    group_chunks.append(elem("stats", stats))
+    return elem("arena_lineups", {
+        "id": profile.player_id,
+        "name": "Battle Royale",
+        "squad_type": "gaunt",
+        "draft_state": int(st.get("draft_state", -1)),
+        "wins": int(st.get("wins", 0)),
+        "losses": int(st.get("losses", 0)),
+        "rank": stats["ovr"],
+    }, "".join(group_chunks))
+
+
+def _gauntlet_rewards_xml(st, roster_players=None):
+    from dd import _card_all_positions_str, _card_ui_attrs, _player_xml
+
+    wins = int(st.get("wins", 0))
+    losses = int(st.get("losses", 0))
+    milestones = (
+        (2, "Standard Pack"),
+        (6, "Gold Player Card"),
+        (12, "Diamond Player Card"),
+        (20, "Legend Diamond Reward"),
+    )
+    pool = list(roster_players or [])
+    card_xmls = []
+    for idx, (req_w, name) in enumerate(milestones):
+        if wins >= req_w and pool:
+            base = dict(pool[idx % len(pool)])
+            ui_attrs = _card_ui_attrs(base)
+            rpid = _gauntlet_card_rpid(base)
+            cid = _gauntlet_card_id(base) or rpid
+            card_xmls.append(_player_xml(base, "card", {
+                **ui_attrs,
+                "id": cid,
+                "roster_player_id": rpid or cid,
+                "wins": req_w,
+                "name": base.get("name", name),
+                "unlocked": _bool_str(True),
+                "all_positions": _card_all_positions_str(base),
+            }))
+    next_ms = next(((w, n) for w, n in milestones if w > wins), milestones[-1])
+    is_over = 1 if (losses >= 2 or wins >= 20) else 0
+    return (
+        elem("rewards", {"wins": wins, "losses": losses, "count": len(card_xmls)}, "".join(card_xmls))
+        + elem("upcoming", {"wins": wins, "next_wins": next_ms[0], "name": next_ms[1]})
+        + elem("over", {"over": is_over})
+    )
 
 
 def _handle_gauntlet_route(route, profile, params, roster_players=None):
@@ -2008,6 +2312,7 @@ def _handle_gauntlet_route(route, profile, params, roster_players=None):
             "losses": 0,
             "draft_state": 0,
             "squad": [],
+            "groups": {"lineup": [], "bench": [], "starters": [], "relief": []},
             "rewards_claimed": [],
             "pick_pool": _roll_gauntlet_picks(0, roster_players, seed=_next_id(profile)),
         })
@@ -2027,44 +2332,44 @@ def _handle_gauntlet_route(route, profile, params, roster_players=None):
     if route == "arena_squad.delete_gauntlet":
         profile.data["gauntlet"] = _default_gauntlet_state()
         profile.save()
-        return elem("gauntlet", {"status": "deleted", "active": "false", "draft_state": 0, "wins": 0})
+        return elem("gauntlet", {"status": "deleted", "active": "false", "draft_state": -1, "wins": 0})
 
     if route == "arena_squad.view_picks":
-        if not st.get("pick_pool") and int(st.get("draft_state", 0)) < 25:
-            st["pick_pool"] = _roll_gauntlet_picks(int(st.get("draft_state", 0)), roster_players)
+        ds = int(st.get("draft_state", -1))
+        if 0 <= ds < 25 and not st.get("pick_pool"):
+            excl = [_gauntlet_card_rpid(c) for c in st.get("squad", [])]
+            st["pick_pool"] = _roll_gauntlet_picks(ds, roster_players, exclude_ids=excl)
             profile.save()
-        picks_xml = "".join(_gauntlet_pick_xml(c) for c in st.get("pick_pool", []))
-        return elem("arena_lineups", {
-            "draft_state": int(st.get("draft_state", 0)),
-            "wins": int(st.get("wins", 0)),
-            "losses": int(st.get("losses", 0)),
-            "count": len(st.get("pick_pool", [])),
-        }, picks_xml)
+        return _gauntlet_picks_response_xml(st)
 
     if route == "arena_squad.pick_card":
         picked_id = bounded_int(params.get("item_mlb_player_id", params.get("roster_id", params.get("id", 0))), 0)
         pool = st.get("pick_pool", [])
-        chosen = next((c for c in pool if int(c.get("id", c.get("roster_player_id", 0))) == picked_id), None)
+        chosen = next(
+            (c for c in pool if picked_id in (_gauntlet_card_id(c), _gauntlet_card_rpid(c), int(c.get("item_mlb_player_id", 0) or 0))),
+            None,
+        )
         if chosen is None and pool:
             chosen = pool[0]
         if chosen is not None:
-            st.setdefault("squad", []).append(chosen)
-            st["draft_state"] = int(st.get("draft_state", 0)) + 1
+            st.setdefault("squad", []).append(dict(chosen))
+            _gauntlet_sync_groups(st)
+            st["draft_state"] = max(0, int(st.get("draft_state", 0))) + 1
             if st["draft_state"] >= 25:
                 st["pick_pool"] = []
             else:
-                st["pick_pool"] = _roll_gauntlet_picks(st["draft_state"], roster_players, seed=st["draft_state"] * 31 + picked_id)
+                excl = [_gauntlet_card_rpid(c) for c in st.get("squad", [])]
+                st["pick_pool"] = _roll_gauntlet_picks(
+                    st["draft_state"],
+                    roster_players,
+                    exclude_ids=excl,
+                    seed=st["draft_state"] * 31 + picked_id,
+                )
             profile.save()
-        picks_xml = "".join(_gauntlet_pick_xml(c) for c in st.get("pick_pool", []))
-        return elem("arena_lineups", {
-            "draft_state": int(st.get("draft_state", 0)),
-            "wins": int(st.get("wins", 0)),
-            "losses": int(st.get("losses", 0)),
-            "count": len(st.get("pick_pool", [])),
-        }, picks_xml)
+        return _gauntlet_picks_response_xml(st)
 
     if route == "arena_squad.view_rewards":
-        return _gauntlet_rewards_xml(int(st.get("wins", 0)))
+        return _gauntlet_rewards_xml(st, roster_players=roster_players)
 
     return None
 
@@ -3520,16 +3825,43 @@ def handle_mlb16_dd_route(route, profile, params, files, catalog_items=None, ros
         return _handle_conquest_route(route, profile, params)
 
     # --- Battle Royale / Gauntlet ---
-    if route == "arena_squad.view_lineup" and str((params or {}).get("squad_type", "")).strip().lower() == "gaunt":
+    if str((params or {}).get("squad_type", "")).strip().lower() == "gaunt" and route in (
+        "arena_squad.view_lineup",
+        "arena_squad.generate_lineup",
+        "arena_squad.assign_player",
+        "arena_squad.swap_player",
+        "arena_squad.swap_position",
+    ):
         st = _ensure_gauntlet_state(profile)
-        squad_xml = "".join(_gauntlet_pick_xml(c) for c in st.get("squad", []))
-        return elem("arena_lineups", {
-            "squad_type": "gaunt",
-            "draft_state": int(st.get("draft_state", 0)),
-            "wins": int(st.get("wins", 0)),
-            "losses": int(st.get("losses", 0)),
-            "count": len(st.get("squad", [])),
-        }, squad_xml)
+        _gauntlet_sync_groups(st)
+        if route == "arena_squad.assign_player":
+            group = str(params.get("type", params.get("group", "lineup"))).strip().lower()
+            slot = bounded_int(params.get("slot", params.get("slot_to", 0)), 0)
+            rid = bounded_int(params.get("roster_id", params.get("item_mlb_player_id", params.get("id", 0))), 0)
+            groups = st.setdefault("groups", {"lineup": [], "bench": [], "starters": [], "relief": []})
+            if group in groups and rid:
+                for g in ("lineup", "bench", "starters", "relief"):
+                    groups[g] = [x for x in groups[g] if int(x) != rid]
+                target = groups[group]
+                idx = max(0, min(len(target), slot))
+                target.insert(idx, rid)
+                profile.save()
+        elif route in ("arena_squad.swap_player", "arena_squad.swap_position"):
+            g1 = str(params.get("type1", params.get("group", "lineup"))).strip().lower()
+            g2 = str(params.get("type2", g1)).strip().lower()
+            s1 = bounded_int(params.get("slot_from", params.get("slot1", 0)), 0)
+            s2 = bounded_int(params.get("slot_to", params.get("slot2", 0)), 0)
+            groups = st.setdefault("groups", {"lineup": [], "bench": [], "starters": [], "relief": []})
+            if g1 in groups and g2 in groups:
+                l1, l2 = groups[g1], groups[g2]
+                if 0 <= s1 < len(l1) and 0 <= s2 < len(l2):
+                    l1[s1], l2[s2] = l2[s2], l1[s1]
+                    profile.save()
+        elif route == "arena_squad.generate_lineup":
+            st["groups"] = {"lineup": [], "bench": [], "starters": [], "relief": []}
+            _gauntlet_sync_groups(st)
+            profile.save()
+        return _gauntlet_lineup_xml(profile)
 
     if route.startswith("arena_gauntlet.") or route in (
         "arena_squad.delete_gauntlet", "arena_squad.view_picks", "arena_squad.pick_card", "arena_squad.view_rewards"

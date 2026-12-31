@@ -801,7 +801,12 @@ class TestMLB16ServerEndToEnd(unittest.TestCase):
         steal_r, _ = self._call_xml("/arena_quests.steal_fans_view")
         steal_teams = steal_r.findall("./steal_fans/teams/team")
         self.assertEqual(len(steal_teams), 30)
+        self.assertGreater(int(steal_teams[0].attrib["aux"]), 0)
         self.assertEqual(len(steal_teams[0].findall("./skill")), 5)
+        self.assertEqual(
+            [s.attrib["skill_name"] for s in steal_teams[0].findall("./skill")],
+            ["Rookie", "Veteran", "All-Star", "Hall of Fame", "Legend"],
+        )
 
         # Sim conquest victory using explicit attacker/defender remaining counts
         enemy_hid = mlb_caps[0]
@@ -847,19 +852,45 @@ class TestMLB16ServerEndToEnd(unittest.TestCase):
         self.assertEqual(q_t2.attrib["turn"], "2")
 
         # Battle Royale / Gauntlet
+        self._call_xml("/arena_squad.delete_gauntlet")
+        init_lu, _ = self._call_xml("/arena_squad.view_lineup", params={"squad_type": "gaunt"})
+        self.assertEqual(init_lu.find("./arena_lineups").attrib["draft_state"], "-1")
         price_r, _ = self._call_xml("/arena_gauntlet.get_gauntlet_price")
         self.assertEqual(price_r.find("./gauntlet_price").attrib["price"], "1500")
         pay_r, _ = self._call_xml("/arena_gauntlet.pay_gauntlet")
         self.assertEqual(pay_r.find("./gauntlet").attrib["success"], "true")
+        self.assertEqual(pay_r.find("./gauntlet").attrib["draft_state"], "0")
         picks_r, _ = self._call_xml("/arena_squad.view_picks")
-        picks = picks_r.findall("./arena_lineups/card")
+        self.assertEqual(picks_r.find("./draft_state").attrib["draft_round"], "1")
+        self.assertEqual(picks_r.find("./eabezmx").attrib["pdbd1zxz"], "0")
+        self.assertEqual(picks_r.find("./eabezmx").attrib["diamond"], "2")
+        self.assertEqual(picks_r.find("./eabezmx").attrib["gold"], "3")
+        self.assertEqual(picks_r.find("./eabezmx").attrib["silver"], "7")
+        self.assertEqual(picks_r.find("./eabezmx").attrib["bronze"], "8")
+        self.assertEqual(picks_r.find("./eabezmx").attrib["common"], "5")
+        picks = picks_r.findall("./arena_cards/arena_card")
         if picks:
             self.assertTrue(int(picks[0].attrib.get("actionshot_id", "0")) > 0)
             self.assertTrue(bool(picks[0].attrib.get("actionshot_handle", "")))
             p_r, _ = self._call_xml("/arena_squad.pick_card", params={"item_mlb_player_id": picks[0].attrib["id"]})
-            self.assertEqual(p_r.find("./arena_lineups").attrib["draft_state"], "1")
-        self._call_xml("/arena_squad.view_rewards")
-        self._call_xml("/arena_squad.delete_gauntlet")
+            self.assertEqual(p_r.find("./arena_cards").attrib["draft_state"], "1")
+            self.assertEqual(p_r.find("./draft_state").attrib["draft_round"], "2")
+            self.assertEqual(p_r.find("./eabezmx").attrib["pdbd1zxz"], "0")
+            self.assertEqual(p_r.find("./eabezmx").attrib["diamond"], "1")
+            lu_r, _ = self._call_xml("/arena_squad.view_lineup", params={"squad_type": "gaunt"})
+            lu_pos = (
+                lu_r.findall("./arena_lineups/lineup/position")
+                + lu_r.findall("./arena_lineups/bench/position")
+                + lu_r.findall("./arena_lineups/starters/position")
+                + lu_r.findall("./arena_lineups/relief/position")
+            )
+            self.assertEqual(len(lu_pos), 1)
+        rew_r, _ = self._call_xml("/arena_squad.view_rewards")
+        self.assertIsNotNone(rew_r.find("./rewards"))
+        self.assertIsNotNone(rew_r.find("./upcoming"))
+        self.assertEqual(rew_r.find("./over").attrib["over"], "0")
+        del_r, _ = self._call_xml("/arena_squad.delete_gauntlet")
+        self.assertEqual(del_r.find("./gauntlet").attrib["draft_state"], "-1")
 
         # Unified mlb_game.* + deserter + Captain mission progress & rollover reward
         # Switch to Captain 1 (Clutch Hitters) and ensure at least one starting lineup card qualifies
@@ -1464,6 +1495,27 @@ class TestMLB16ServerEndToEnd(unittest.TestCase):
             self.assertNotIn(target_cid, self.state.profile.data["inventory"])
         base_after = self.state.profile.data["dd_player"]["base_attrs"]
         self.assertTrue(any(int(base_after.get(k, 0)) > int(base_before.get(k, 0)) for k in base_before))
+
+    def test_marketplace_ratings_and_listing_attrs(self):
+        mv_r, _ = self._call_xml("/marketplaces/view.xml", params={"page": 1})
+        items = mv_r.findall("./items/item")
+        self.assertGreater(len(items), 0)
+        first = items[0]
+        # Every player item must carry raw rating attributes for the radar chart.
+        for attr in ("stamina", "hits_per_bf", "k_per_bf", "bb_per_bf", "hr_per_bf", "contact_left", "fielding_ability"):
+            self.assertIn(attr, first.attrib, f"Missing {attr} on marketplace.view item")
+        lid = first.attrib["listing_id"]
+        vl_r, _ = self._call_xml("/marketplaces/view_listing.xml", params={"listing_id": lid})
+        mp = vl_r.find("./marketplace")
+        self.assertIsNotNone(mp)
+        self.assertEqual(mp.attrib.get("sales_tax"), "10")
+        self.assertEqual(mp.attrib.get("display_sales_tax"), "10%")
+        self.assertIn("owned", mp.attrib)
+        self.assertIn("sellable", mp.attrib)
+        its_sell = vl_r.find("./items_to_sell")
+        its_buy = vl_r.find("./items_to_buy")
+        self.assertTrue(its_sell.attrib.get("aaabaqj8d", "").startswith("BUY NOW:"))
+        self.assertTrue(its_buy.attrib.get("arbaa_ciy", "").startswith("SELL NOW:"))
 
 
 if __name__ == "__main__":

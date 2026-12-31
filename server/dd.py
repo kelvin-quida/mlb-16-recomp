@@ -14,6 +14,7 @@ import os
 import random
 import re
 import struct
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -25,6 +26,7 @@ from rosters import MLB16_TEAM_LEGENDS
 from xml_proto import bounded_int, elem, xml_text
 
 PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+_PROFILE_SAVE_LOCK = threading.RLock()
 TEAM_ID = 10001
 DD_PLAYER_ID = 99001
 DD_PLAYER_ROSTER_ID = -1
@@ -3893,9 +3895,22 @@ class LocalProfile:
         )
 
     def save(self):
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        payload = json.dumps(self.data, indent=2, sort_keys=True)
+        with _PROFILE_SAVE_LOCK:
+            tmp = self.path.with_suffix(f"{self.path.suffix}.{threading.get_ident()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, self.path)
+                    return
+                except PermissionError:
+                    if attempt == 4:
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+                    time.sleep(0.05)
 
     @property
     def player_id(self):
@@ -7904,6 +7919,7 @@ def _market_catalog(catalog_items=None, roster_players=None, main_filter="MLB_PL
                 "is_pitcher": int(p.get("is_pitcher", 0)),
                 "bat_hand": str(p.get("bats", "R"))[:1],
                 "throw_hand": str(p.get("throws", "R"))[:1],
+                **{k: p[k] for k in _DD_BASE_ATTR_KEYS if k in p},
                 **_pack_item_reveal_attrs(p),
                 "source": p,
             })
@@ -8104,10 +8120,12 @@ def marketplace_listing_xml(params, catalog_items=None, roster_players=None, pro
         elem("item", {"id": entry["id"], "price": sell_now, "display_price": str(sell_now), "quantity": 1, "display_quantity": "1", "listing_id": entry["id"]})
         + elem("item", {"id": entry["id"], "price": max(10, int(round(sell_now * 0.92))), "display_price": str(max(10, int(round(sell_now * 0.92)))), "quantity": 1, "display_quantity": "1", "listing_id": entry["id"]})
     )
+    owned_qty = _owned_market_item_qty(profile, entry) if profile is not None else 0
+    sellable_qty = _available_market_item_qty(profile, entry) if profile is not None else 0
     return (
-        elem("items_to_sell", {"count": 2}, sell_rows)
-        + elem("items_to_buy", {"count": 2}, buy_rows)
-        + elem("marketplace", {"sales_tax": 10})
+        elem("items_to_sell", {"count": 2, "aaabaqj8d": f"BUY NOW: {buy_now:,}"}, sell_rows)
+        + elem("items_to_buy", {"count": 2, "arbaa_ciy": f"SELL NOW: {sell_now:,}"}, buy_rows)
+        + elem("marketplace", {"sales_tax": 10, "display_sales_tax": "10%", "owned": owned_qty, "sellable": sellable_qty})
     )
 
 
@@ -8139,6 +8157,21 @@ def _grant_market_item(profile, entry):
                 stadiums = profile.data.setdefault("stadiums", [1, 2, 3])
                 if sid not in stadiums:
                     stadiums.append(sid)
+
+
+def _owned_market_item_qty(profile, entry):
+    tid = int(entry.get("type_id", 0))
+    key = str(entry["id"])
+    if tid == 0:
+        card = profile.data.get("inventory", {}).get(key)
+        return max(0, int(card.get("quantity", 1))) if card else 0
+    if tid == 4:
+        for p in profile.data.get("packs", []):
+            if int(p.get("id", 0)) == int(entry["id"]):
+                return max(0, int(p.get("quantity", 0)))
+        return 0
+    it = profile.data.get("items", {}).get(key)
+    return max(0, int(it.get("quantity", 1))) if it else 0
 
 
 def _available_market_item_qty(profile, entry):
