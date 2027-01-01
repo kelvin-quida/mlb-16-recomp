@@ -150,6 +150,7 @@ void ps3_sampler_start(void);   /* ppu_loader.cpp (C++ linkage) */
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_set_main_rt_readback_range(uint32_t io_offset, uint32_t bytes);
 extern "C" void rsx_d3d12_backend_set_main_rt_sync_range(uint32_t io_offset, uint32_t bytes);
+extern "C" void rsx_d3d12_backend_set_main_rt_sync_all(int enable);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
 #  define rsx_backend_init    rsx_d3d12_backend_init
@@ -1445,6 +1446,9 @@ int main(int argc, char** argv)
     constexpr uint32_t lighting_scratch_end = 0x018CA900u;
     rsx_d3d12_backend_set_main_rt_sync_range(lighting_scratch_start,
                                             lighting_scratch_end - lighting_scratch_start);
+    // Dynamically allocated MAIN-RAM bake targets (e.g. DD UniCreatorWork / LogoUITexWork)
+    // are also compressed on SPU after RSX finish.
+    rsx_d3d12_backend_set_main_rt_sync_all(1);
 #endif
     g_rsx_ready_evt = CreateEventA(NULL, TRUE, FALSE, NULL);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);

@@ -606,6 +606,21 @@ class TestMLB16ServerEndToEnd(unittest.TestCase):
         self.assertEqual(up_el.attrib.get("faction_0_level_prog"), "0")
         self.assertEqual(up_el.attrib.get("level"), "0")
 
+        # universal_profile.update must persist and deduplicate both new_tags and tutorial_screens
+        up_payload = (
+            '<response>'
+            '<new_tags><tag name="Missions" /><tag name="Captains" /></new_tags>'
+            '<tutorial_screens><screen name="ol_Captains" /></tutorial_screens>'
+            '</response>'
+        )
+        self._call_xml("/universal_profile.update", params={"data": up_payload})
+        self._call_xml("/universal_profile.update", params={"data": up_payload})
+        up_after_r, _ = self._call_xml("/universal_profile.view")
+        tags = [n.attrib.get("name") for n in up_after_r.findall("./new_tags/tag")]
+        screens = [n.attrib.get("name") for n in up_after_r.findall("./tutorial_screens/screen")]
+        self.assertEqual(tags, ["Missions", "Captains"])
+        self.assertEqual(screens, ["ol_Captains"])
+
         # Missions: dynamic_filter, exact ol_Quests schema, preview, advance, redeem, card rewards, profile XP
         q_r, _ = self._call_xml("/mlb_quest.view")
         df_el = q_r.find("./dynamic_filter")
@@ -872,22 +887,62 @@ class TestMLB16ServerEndToEnd(unittest.TestCase):
         if picks:
             self.assertTrue(int(picks[0].attrib.get("actionshot_id", "0")) > 0)
             self.assertTrue(bool(picks[0].attrib.get("actionshot_handle", "")))
+            for pk in picks:
+                pos_int = int(pk.attrib["position"])
+                role_int = int(pk.attrib["role"])
+                self.assertGreaterEqual(pos_int, 0)
+                self.assertLessEqual(pos_int, 8)
+                self.assertIn(role_int, (-1, 0, 1, 2))
+                if pos_int == 0:
+                    self.assertGreaterEqual(role_int, 0)
+                else:
+                    self.assertEqual(role_int, -1)
             p_r, _ = self._call_xml("/arena_squad.pick_card", params={"item_mlb_player_id": picks[0].attrib["id"]})
             self.assertEqual(p_r.find("./arena_cards").attrib["draft_state"], "1")
             self.assertEqual(p_r.find("./draft_state").attrib["draft_round"], "2")
             self.assertEqual(p_r.find("./eabezmx").attrib["pdbd1zxz"], "0")
             self.assertEqual(p_r.find("./eabezmx").attrib["diamond"], "1")
             lu_r, _ = self._call_xml("/arena_squad.view_lineup", params={"squad_type": "gaunt"})
-            lu_pos = (
-                lu_r.findall("./arena_lineups/lineup/position")
-                + lu_r.findall("./arena_lineups/bench/position")
-                + lu_r.findall("./arena_lineups/starters/position")
-                + lu_r.findall("./arena_lineups/relief/position")
-            )
-            self.assertEqual(len(lu_pos), 1)
+            self.assertEqual(lu_r.find("./arena_lineups").attrib["rank"], "0")
+            lineup_nodes = lu_r.findall("./arena_lineups/lineup/position")
+            self.assertEqual(len(lineup_nodes), 8)
+            self.assertTrue(any(n.attrib.get("id") == "-2" for n in lineup_nodes))
+            real_pos = [
+                n for n in (
+                    lineup_nodes
+                    + lu_r.findall("./arena_lineups/bench/position")
+                    + lu_r.findall("./arena_lineups/starters/position")
+                    + lu_r.findall("./arena_lineups/relief/position")
+                )
+                if n.attrib.get("id") != "-2"
+            ]
+            self.assertEqual(len(real_pos), 1)
+            # Complete remaining 24 rounds and verify balanced 25-man roster (5 SP / 7 RP / 8 lineup / 5 bench)
+            cur_picks = p_r.findall("./arena_cards/arena_card")
+            for _ in range(24):
+                self.assertTrue(cur_picks)
+                nxt_r, _ = self._call_xml("/arena_squad.pick_card", params={"item_mlb_player_id": cur_picks[0].attrib["id"]})
+                cur_picks = nxt_r.findall("./arena_cards/arena_card")
+            full_lu, _ = self._call_xml("/arena_squad.view_lineup", params={"squad_type": "gaunt"})
+            self.assertEqual(full_lu.find("./arena_lineups").attrib["draft_state"], "25")
+            starters = full_lu.findall("./arena_lineups/starters/position")
+            relief = full_lu.findall("./arena_lineups/relief/position")
+            lineup = full_lu.findall("./arena_lineups/lineup/position")
+            bench = full_lu.findall("./arena_lineups/bench/position")
+            self.assertEqual(len(starters), 5)
+            self.assertEqual(len(relief), 7)
+            self.assertEqual(len(lineup), 8)
+            self.assertEqual(len(bench), 5)
+            self.assertFalse(any(n.attrib.get("id") == "-2" for n in lineup))
+            self.assertTrue(all(n.attrib.get("display_position") == "SP" for n in starters))
+            self.assertTrue(all(n.attrib.get("display_position") in ("RP", "CP") for n in relief))
         rew_r, _ = self._call_xml("/arena_squad.view_rewards")
         self.assertIsNotNone(rew_r.find("./rewards"))
-        self.assertIsNotNone(rew_r.find("./upcoming"))
+        up_el = rew_r.find("./upcoming")
+        self.assertIsNotNone(up_el)
+        if picks:
+            for attr in ("first_name", "last_name", "ovr", "actionshot_handle", "actionshot_id", "mlb_team_color"):
+                self.assertTrue(bool(up_el.attrib.get(attr)), f"Missing {attr} on <upcoming>")
         self.assertEqual(rew_r.find("./over").attrib["over"], "0")
         del_r, _ = self._call_xml("/arena_squad.delete_gauntlet")
         self.assertEqual(del_r.find("./gauntlet").attrib["draft_state"], "-1")
@@ -923,11 +978,26 @@ class TestMLB16ServerEndToEnd(unittest.TestCase):
         # Make sure first game also granted at least win tickets
         self.assertGreaterEqual(tickets_before_g2, tickets_before_g1 + 30)
         gv_r, _ = self._call_xml("/mlb_game.view")
-        self.assertGreaterEqual(int(gv_r.find("./games").attrib["count"]), 1)
+        gv_games = gv_r.find("./games")
+        self.assertGreaterEqual(int(gv_games.attrib["count"]), 1)
+        self.assertTrue(gv_games.attrib.get("dynamic_filters"))
+        self.assertTrue(gv_games.attrib.get("dynamic_filters_default"))
+        first_game = gv_games.find("./game")
+        self.assertIsNotNone(first_game)
+        self.assertEqual(first_game.attrib.get("game_mode"), "ARENA")
+        self.assertTrue(first_game.attrib.get("game_uuid"))
+        self.assertTrue(first_game.attrib.get("aaaaaaadyjjy"))
         gd_r, _ = self._call_xml("/mlb_game.view_details", params={"mlb_game_id": gid})
         self.assertIsNotNone(gd_r.find("./game"))
         self.assertEqual(gd_r.find("./game").attrib["home_score"], "5")
+        self.assertTrue(gd_r.find("./game").attrib.get("game_log"))
         self.assertEqual(len(gd_r.findall("./game/box_score/team")), 2)
+        pcr_r, _ = self._call_xml("/player_complaint.reasons")
+        pcr_nodes = pcr_r.findall("./player_complaint_reasons/player_complaint_reason")
+        self.assertGreater(len(pcr_nodes), 0)
+        self.assertTrue(pcr_nodes[0].attrib.get("name"))
+        pcc_r, _ = self._call_xml("/player_complaint.create")
+        self.assertIsNotNone(pcc_r.find("./player_complaint"))
         self._call_xml("/player.deserter_check")
 
     def test_squad_assign_and_swap(self):
@@ -1516,6 +1586,83 @@ class TestMLB16ServerEndToEnd(unittest.TestCase):
         its_buy = vl_r.find("./items_to_buy")
         self.assertTrue(its_sell.attrib.get("aaabaqj8d", "").startswith("BUY NOW:"))
         self.assertTrue(its_buy.attrib.get("arbaa_ciy", "").startswith("SELL NOW:"))
+
+    def test_arena_player_stats_pitchers_and_hitters(self):
+        # Seed distinct stats on two pitchers and two hitters so sorting & totals are verified.
+        inv = self.state.profile.data["inventory"]
+        pitchers = [c for c in inv.values() if isinstance(c, dict) and str(c.get("position", "")).upper() in ("P", "SP", "RP", "CP")]
+        hitters = [c for c in inv.values() if isinstance(c, dict) and str(c.get("position", "")).upper() not in ("P", "SP", "RP", "CP")]
+        self.assertGreaterEqual(len(pitchers), 2)
+        self.assertGreaterEqual(len(hitters), 2)
+        pitchers[0]["season_2015"] = {"g": 2, "w": 1, "l": 0, "sv": 0, "ip": 9.0, "p_k": 12, "p_bb": 2, "p_er": 1, "p_h": 5, "p_hr": 0}
+        pitchers[1]["season_2015"] = {"g": 1, "w": 0, "l": 1, "sv": 0, "ip": 6.0, "p_k": 3, "p_bb": 4, "p_er": 3, "p_h": 7, "p_hr": 1}
+        hitters[0]["season_2015"] = {"ab": 10, "h": 4, "r": 3, "rbi": 5, "hr": 2, "sb": 1, "bb": 2, "so": 1, "doubles": 1, "triples": 0}
+        hitters[1]["season_2015"] = {"ab": 8, "h": 1, "r": 0, "rbi": 0, "hr": 0, "sb": 0, "bb": 0, "so": 3, "doubles": 0, "triples": 0}
+        self.state.profile.save()
+
+        # Pitchers tab
+        pit_r, _ = self._call_xml("/arena_player_stats.view", params={"position": "PIT", "page": 1})
+        pit_lb = pit_r.find("./leaderboard")
+        self.assertIsNotNone(pit_lb)
+        pit_cols = pit_r.findall("./leaderboard_columns/column")
+        self.assertGreater(len(pit_cols), 5)
+        self.assertEqual(pit_cols[0].attrib["name"], "name")
+        self.assertEqual(pit_cols[0].attrib["display_name"], "PLAYER")
+        self.assertIn("era", [c.attrib["name"] for c in pit_cols])
+        pit_players = pit_lb.findall("./player")
+        self.assertGreater(len(pit_players), 0)
+        self.assertEqual(pit_lb.attrib.get("aaaaayahw_i"), str(len(pit_players)))
+        for attr in ("item_player_id", "roster_player_id", "pos", "team_id", "name", "bat_hand", "throw_hand"):
+            self.assertIn(attr, pit_players[0].attrib, f"Missing {attr} on PIT player row")
+        for c in pit_cols:
+            self.assertIn(c.attrib["name"], pit_players[0].attrib)
+        pit_tot = pit_r.find("./my_stats")
+        self.assertIsNotNone(pit_tot)
+        self.assertEqual(pit_tot.attrib["ip"], "15.0")
+        self.assertEqual(pit_tot.attrib["so"], "15")
+        self.assertEqual(pit_tot.attrib["w"], "1")
+        self.assertEqual(pit_tot.attrib["l"], "1")
+
+        # Sorting by SO desc vs asc
+        so_desc, _ = self._call_xml("/arena_player_stats.view", params={"position": "PIT", "sort_column": "so", "sort_order": "desc"})
+        self.assertEqual(so_desc.findall("./leaderboard/player")[0].attrib["so"], "12")
+        so_asc, _ = self._call_xml("/arena_player_stats.view", params={"position": "PIT", "sort_column": "so", "sort_order": "asc"})
+        self.assertLessEqual(int(so_asc.findall("./leaderboard/player")[0].attrib["so"]), int(so_asc.findall("./leaderboard/player")[-1].attrib["so"]))
+
+        # Pitchers page 2 (partial page must report dynamic row count)
+        if int(pit_lb.attrib.get("total_pages", "1")) >= 2:
+            p2_r, _ = self._call_xml("/arena_player_stats.view", params={"position": "PIT", "page": 2})
+            p2_lb = p2_r.find("./leaderboard")
+            self.assertIsNotNone(p2_lb)
+            p2_players = p2_lb.findall("./player")
+            self.assertGreater(len(p2_players), 0)
+            self.assertLess(len(p2_players), 10)
+            self.assertEqual(p2_lb.attrib.get("aaaaayahw_i"), str(len(p2_players)))
+
+        # Position players tab
+        pos_r, _ = self._call_xml("/arena_player_stats.view", params={"position": "POS", "page": 1})
+        pos_lb = pos_r.find("./leaderboard")
+        self.assertIsNotNone(pos_lb)
+        pos_cols = pos_r.findall("./leaderboard_columns/column")
+        self.assertEqual(pos_cols[0].attrib["name"], "name")
+        self.assertEqual(pos_cols[0].attrib["display_name"], "PLAYER")
+        self.assertIn("avg", [c.attrib["name"] for c in pos_cols])
+        pos_players = pos_lb.findall("./player")
+        self.assertGreater(len(pos_players), 0)
+        self.assertEqual(pos_lb.attrib.get("aaaaayahw_i"), str(len(pos_players)))
+        for c in pos_cols:
+            self.assertIn(c.attrib["name"], pos_players[0].attrib)
+        pos_tot = pos_r.find("./my_stats")
+        self.assertIsNotNone(pos_tot)
+        self.assertEqual(pos_tot.attrib["ab"], "18")
+        self.assertEqual(pos_tot.attrib["h"], "5")
+        self.assertEqual(pos_tot.attrib["hr"], "2")
+
+        # Leaderboard routes must be reachable in handle_mlb16_dd_route
+        lb_p, _ = self._call_xml("/leaderboard.view_arena_players", params={"position": "PIT", "page": 1})
+        self.assertIsNotNone(lb_p.find("./leaderboard"))
+        lb_t, _ = self._call_xml("/leaderboard.view_arena_teams")
+        self.assertIsNotNone(lb_t.find("./leaderboard"))
 
 
 if __name__ == "__main__":

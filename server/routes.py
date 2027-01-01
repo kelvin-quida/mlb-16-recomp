@@ -513,13 +513,16 @@ class Router:
         screens = self.profile.get_tutorial_screens()
         screen_children = "".join(elem("screen", {"name": name}) for name in screens)
         tutorial_screens_el = elem("tutorial_screens", children=screen_children)
+        tags = self.profile.get_new_tags()
+        tag_children = "".join(elem("tag", {"name": name}) for name in tags)
+        new_tags_el = elem("new_tags", children=tag_children)
         return (
             universal_profile_el
             + tutorial_screens_el
             + elem("last_five_games")
             + elem("tendency_games")
             + elem("player_history")
-            + elem("new_tags")
+            + new_tags_el
         )
 
     def dispatch(self, route, params, files, session_uuid=None):
@@ -615,6 +618,7 @@ class Router:
                     raw_data = files["data"].get("data")
                 if raw_data:
                     self.profile.merge_tutorial_screens_from_xml(raw_data)
+                    self.profile.merge_new_tags_from_xml(raw_data)
                     raw_text = raw_data.decode("utf-8", errors="ignore") if isinstance(raw_data, (bytes, bytearray)) else str(raw_data)
                     m_fac = re.search(r'\bcur_faction\s*=\s*"(\d+)"', raw_text)
                     if m_fac:

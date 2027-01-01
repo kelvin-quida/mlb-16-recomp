@@ -3516,6 +3516,7 @@ def _new_profile_data(online_id="PS3Player", stubs=DEFAULT_STUBS, tickets=DEFAUL
         "games": [],
         "cloud_saves": [],
         "tutorial_screens": [],
+        "new_tags": [],
         "collections_claimed": [],
         "achievements_claimed": [],
         "packs_opened": 0,
@@ -3765,6 +3766,9 @@ class LocalProfile:
         if "tutorial_screens" not in self.data or not isinstance(self.data["tutorial_screens"], list):
             self.data["tutorial_screens"] = []
             changed = True
+        if "new_tags" not in self.data or not isinstance(self.data["new_tags"], list):
+            self.data["new_tags"] = []
+            changed = True
         for k, default in (
             ("collections_claimed", []),
             ("achievements_claimed", []),
@@ -3974,6 +3978,52 @@ class LocalProfile:
         seen = {xml_text(s, 128).strip() for s in existing if str(s).strip()}
         added = False
         for node in root.findall(".//tutorial_screens/screen"):
+            name = xml_text(node.attrib.get("name", ""), 128).strip()
+            if name and name not in seen:
+                seen.add(name)
+                existing.append(name)
+                added = True
+        if added:
+            self.save()
+        return added
+
+    def get_new_tags(self):
+        raw = self.data.get("new_tags", [])
+        if not isinstance(raw, list):
+            return []
+        seen = set()
+        out = []
+        for entry in raw:
+            name = xml_text(entry, 128).strip()
+            if name and name not in seen:
+                seen.add(name)
+                out.append(name)
+        return out
+
+    def merge_new_tags_from_xml(self, raw_data):
+        if raw_data is None:
+            return False
+        if isinstance(raw_data, bytes):
+            text = raw_data.decode("utf-8", errors="replace")
+        else:
+            text = str(raw_data)
+        text = text.replace("\x00", "").strip()
+        if not text:
+            return False
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            try:
+                root = ET.fromstring(f"<_wrap>{text}</_wrap>")
+            except ET.ParseError:
+                return False
+        existing = self.data.setdefault("new_tags", [])
+        if not isinstance(existing, list):
+            existing = []
+            self.data["new_tags"] = existing
+        seen = {xml_text(s, 128).strip() for s in existing if str(s).strip()}
+        added = False
+        for node in root.findall(".//new_tags/tag"):
             name = xml_text(node.attrib.get("name", ""), 128).strip()
             if name and name not in seen:
                 seen.add(name)
