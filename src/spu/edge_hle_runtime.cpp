@@ -82,6 +82,7 @@ struct Telemetry {
     std::atomic<uint64_t> gpu_skin{0};
     std::atomic<uint64_t> gpu_bs{0};
     std::atomic<uint64_t> gpu_culled{0};
+    std::atomic<uint64_t> gpu_lod{0};
     std::atomic<uint64_t> occ{0};
     std::atomic<uint64_t> alloc_fail{0};
     std::atomic<uint64_t> fb_unsup{0};
@@ -121,6 +122,8 @@ void maybe_report_stats(bool force_time_check) noexcept {
     }
 
     const uint64_t ok = g_stats.ok.load(std::memory_order_relaxed);
+    std::fprintf(stderr, "[edge-migrate] 35 %llu\n",
+                 static_cast<unsigned long long>(g_stats.gpu_lod.load(std::memory_order_relaxed)));
     const uint64_t gok = g_stats.gpu_ok.load(std::memory_order_relaxed);
     const uint64_t gskin = g_stats.gpu_skin.load(std::memory_order_relaxed);
     const uint64_t gbs = g_stats.gpu_bs.load(std::memory_order_relaxed);
@@ -608,6 +611,7 @@ extern "C" int edge_hle_runtime_try_vm(spu_context* ctx) {
             g_stats.ok.fetch_add(1, std::memory_order_relaxed);
             if (res.gpu_offloaded) {
                 g_stats.gpu_ok.fetch_add(1, std::memory_order_relaxed);
+                if (res.gpu_lod) g_stats.gpu_lod.fetch_add(1, std::memory_order_relaxed);
                 if (res.gpu_skinned) g_stats.gpu_skin.fetch_add(1, std::memory_order_relaxed);
                 if (res.gpu_blended) g_stats.gpu_bs.fetch_add(1, std::memory_order_relaxed);
             } else {

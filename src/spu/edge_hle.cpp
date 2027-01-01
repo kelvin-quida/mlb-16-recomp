@@ -2264,6 +2264,10 @@ bool handle_cull(EdgeHleContext& ctx, EdgeWorkspace* ws, bool is_compact_op38) n
     const uint32_t clip_and_mask = ctx.no_clip ? 1u : 7u;
     const bool check_winding = !ctx.op5_disable_backface;
     const bool flip_wind = (ctx.front_face != 0u);
+    static const bool subpixel_cull = [] {
+        const char* e = std::getenv("EDGE_SUBPIXEL_CULL");
+        return e && e[0] == '1';
+    }();
 
     uint32_t kept = 0u;
     uint32_t t = 0u;
@@ -2343,7 +2347,7 @@ bool handle_cull(EdgeHleContext& ctx, EdgeWorkspace* ws, bool is_compact_op38) n
                 v_surv = _mm256_andnot_si256(_mm256_and_si256(no_negw, _mm256_castps_si256(wind_rej)), v_surv);
             }
 
-            if (!is_msaa4) {
+            if (subpixel_cull && !is_msaa4) {
                 const __m256i min_ix = _mm256_cvttps_epi32(_mm256_mul_ps(min_x, v_two));
                 const __m256i max_ix = _mm256_and_si256(_mm256_cvttps_epi32(_mm256_mul_ps(_mm256_add_ps(max_x, v_subp), v_two)), v_mask_sub);
                 const __m256i min_iy = _mm256_cvttps_epi32(_mm256_mul_ps(min_y, v_two));
@@ -2356,7 +2360,7 @@ bool handle_cull(EdgeHleContext& ctx, EdgeWorkspace* ws, bool is_compact_op38) n
             uint32_t smask = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(v_surv)));
             if (!smask) continue;
 
-            if (is_msaa4) {
+            if (subpixel_cull && is_msaa4) {
                 alignas(32) float aminx[8], amaxx[8], aminy[8], amaxy[8];
                 alignas(32) int32_t af_or[8];
                 _mm256_store_ps(aminx, min_x);
@@ -2448,7 +2452,7 @@ bool handle_cull(EdgeHleContext& ctx, EdgeWorkspace* ws, bool is_compact_op38) n
                 }
             }
 
-            if (survive) {
+            if (survive && subpixel_cull) {
                 if (is_msaa4) {
                     const int fx0 = static_cast<int>(std::truncf(min_x * 4.0f));
                     const int fx1 = static_cast<int>(std::truncf((max_x + 0.03125f) * 4.0f));
@@ -3330,7 +3334,8 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
     bool     seen_skin = false, seen_op42 = false;
     bool     has_morph_targets = false;
     uint32_t morph_target_count = 0u;
-    float    morph_weight = 0.0f;
+    float    morph_weight = 1.0f;
+    const uint8_t* morph_data = nullptr;
     uint32_t lod_start_vert = 0u, lod_morph_count = 0u;
     uint8_t  cull_mode = 0u, front_face = 0u, no_clip = 0u;
     uint16_t s_left = 0u, s_right = 0u, s_top = 0u, s_bot = 0u;
@@ -3398,6 +3403,10 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
         pos += len_bytes;
         ++op_count;
 
+        // The shader applies the LOD morph after decode, blend and skin.
+        // Later attribute changes would require another execution order.
+        if (desc.morph_range && op != 0 && op != 31 && op != 37 && op != 38 &&
+            op != 39 && op != 42 && op != 45 && op != 46) return false;
         switch (op) {
         case 1u:
             ensure_gpu_blend_buf();
@@ -3635,6 +3644,7 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
                 return false;
             has_morph_targets = true;
             morph_target_count = cnt;
+            morph_data = job->input_buf + src_off;
             break;
         }
         case 24u: {
@@ -3979,9 +3989,30 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
             seen_skin = true;
             break;
         }
-        case 35u:
-            if (has_morph_targets && lod_morph_count > 0u && morph_weight < 1.0f) return false;
+        case 35u: {
+            if (!has_morph_targets || !lod_morph_count || morph_weight >= 1.0f) break;
+            static const bool enabled = [] {
+                const char* value = std::getenv("EDGE_GPU_LOD");
+                return value && value[0] == '1';
+            }();
+            if (!enabled || seen_op42 || has_cull_op || !has_op7 || !morph_data ||
+                nchunks >= EDGE_GPU_MAX_CHUNKS) return false;
+            const uint32_t count = std::min(lod_morph_count, morph_target_count);
+            if (!count) break;
+            // CPU updates vertices in ascending order. Reject references to
+            // earlier modified vertices, which would need serial evaluation.
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t dst = rd_be16(morph_data + 2u*i);
+                if (dst >= num_verts || (dst >= lod_start_vert && dst < lod_start_vert+i))
+                    return false;
+            }
+            desc.morph_range = lod_start_vert | (count << 16);
+            desc.morph_t = 1.0f - (morph_weight > 0.0f ? morph_weight : 0.0f);
+            desc.morph_indices = packed_off;
+            chunks[nchunks++] = EdgeGpuChunk{morph_data, count*2u};
+            packed_off += (count*2u+3u)&~3u;
             break;
+        }
         case 37u:
         case 38u:
             has_cull_op = true;
@@ -4232,6 +4263,7 @@ bool try_run_gpu_edge_job(const EdgeJobInput* job, const EdgeHostOps* ops,
     }
 
     EdgeGpuSentinel sen{};
+    out_res->gpu_lod = desc.morph_range != 0;
     sen.magic = EDGE_GPU_MAGIC;
     sen.slot = gpu_slot;
     sen.gen = gpu_gen;

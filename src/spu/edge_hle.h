@@ -85,6 +85,7 @@ typedef struct EdgeJobResult {
     uint8_t gpu_culled;
     uint8_t gpu_skinned;
     uint8_t gpu_blended;
+    uint8_t gpu_lod;
 } EdgeJobResult;
 
 /* Reusable per-worker scratch workspace (zero heap allocations during job execution). */

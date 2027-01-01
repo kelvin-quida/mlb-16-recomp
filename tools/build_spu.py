@@ -102,8 +102,21 @@ def install_edge_hook(jobs: Path):
     )
     if code.count(entry) != 1:
         raise ValueError(f"Expected one Edge geometry entry in {source}")
+    original = code
     if entry + hook not in code:
-        source.write_text(code.replace(entry, entry + hook, 1), encoding="utf-8")
+        code = code.replace(entry, entry + hook, 1)
+    label = "loc_0000E92C:\n"
+    include = '#ifdef MLB16_SPU_E92C\n#include "src/spu/edge_e92c.h"\n#endif\n'
+    if include not in code:
+        helpers = '#include "../../runtime/spu/spu_helpers.h"\n'
+        if code.count(helpers) != 1 or code.count(label) != 2:
+            raise ValueError(f"Unexpected Edge E92C layout in {source}")
+        code = code.replace(helpers, helpers + include)
+        # Back edges still target the original label, including interrupt polls.
+        prefix = "#ifdef MLB16_SPU_E92C\n        if (!ctx->int_enable) mlb16_edge_fill_prefix(ctx);\n#endif\n"
+        code = code.replace(label, prefix + label)
+    if code != original:
+        source.write_text(code, encoding="utf-8")
 
 
 def write_job_signatures(jobs: Path, first_image_id: int, elf_path: Path):

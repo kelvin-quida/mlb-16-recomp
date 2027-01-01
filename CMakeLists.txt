@@ -10,6 +10,9 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(MLB16_SPU_E92C "Experimental Edge word fill" OFF)
+option(MLB16_SPU_DISPATCH "SPU indirect dispatch cache" ON)
+option(MLB16_LIGHTING_READBACK "Experimental contiguous ARGB lighting readback" OFF)
 
 set(PS3RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ps3recomp" CACHE PATH
     "Path to the shared ps3recomp fork")
@@ -33,6 +36,8 @@ foreach(required IN ITEMS "${PS3RECOMP_DIR}/CMakeLists.txt" "${RECOMP_DIR}/ppu_r
 endforeach()
 
 file(GLOB PPU_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/*.c" "${RECOMP_DIR}/*.cpp")
+# Apply the 01.00 umpire fix to a build-local copy, preserving the lifter output.
+include(cmake/UmpireFaces.cmake)
 include("${SPU_DIR}/sources.cmake")
 file(GLOB SPU_JOB_SOURCES CONFIGURE_DEPENDS "${SPU_DIR}/jobs/jobmod_*/spu_recomp.c")
 list(APPEND SPU_GENERATED_SOURCES
@@ -77,6 +82,13 @@ if(MLB16_FAST_SPU)
         message(FATAL_ERROR "Missing Edge geometry hook. Regenerate SPU code with tools/build_spu.py.")
     endif()
     set_property(SOURCE "${EDGE_JOB_SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS MLB16_EDGE_HLE)
+    if(MLB16_SPU_E92C)
+        file(STRINGS "${EDGE_JOB_SOURCE}" EDGE_FILL REGEX "mlb16_edge_fill_prefix")
+        if(NOT EDGE_FILL)
+            message(FATAL_ERROR "Regenerate the E92C hook with tools/build_spu.py")
+        endif()
+        set_property(SOURCE "${EDGE_JOB_SOURCE}" APPEND PROPERTY COMPILE_DEFINITIONS MLB16_SPU_E92C)
+    endif()
     set(EDGE_HLE_SOURCES src/spu/edge_hle.cpp src/spu/edge_hle_runtime.cpp)
     set_source_files_properties(${EDGE_HLE_SOURCES} PROPERTIES COMPILE_OPTIONS "/O2;/clang:-mavx2;/clang:-mfma")
 endif()
@@ -90,6 +102,14 @@ if(MLB16_PROFILE_SYMBOLS)
 endif()
 # Both MLB ports register the fixed-buffer WWS policy as image 1.
 target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_WWS_FIXED_POLICY_IMAGE=1)
+if(MLB16_LIGHTING_READBACK)
+    target_compile_definitions(ps3recomp_runtime PRIVATE MLB16_LIGHTING_READBACK=1)
+endif()
+if(MLB16_SPU_DISPATCH)
+    target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_SPU_DISPATCH_CACHE)
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c" APPEND
+        PROPERTY COMPILE_DEFINITIONS PS3RECOMP_SPU_DISPATCH_CACHE)
+endif()
 set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c" APPEND
     PROPERTY COMPILE_DEFINITIONS PS3RECOMP_WWS_FIXED_POLICY_IMAGE=1)
 

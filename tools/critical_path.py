@@ -410,7 +410,7 @@ def main():
     lines.append(row("`RSX esperando SPU (JTS park)` (crítico)", acc["jts"]))
     lines.append(row("`RSX esperando Guest — SPU ativo` (kick pendente)", acc["wguest_spu"]))
     lines.append(row("`RSX esperando Guest — somente PPU` (sem SPU ativo)", acc["wguest_ppu"]))
-    lines.append(row("`RSX esperando Render Thread` (`d3d12_rt_wait_idle`)", acc["wait_rt"]))
+    lines.append(row("`RSX esperando Render Thread` (prepass + idle)", acc["wait_rt"]))
     lines.append(row("`RSX esperando GPU fence` (fila de frames)", acc["fence"]))
     lines.append(row("`RSX esperando Semáforo` (`ACQUIRE`)", acc["sema"]))
     lines.append(row("`Gap/transição — SPU ativo` (fora de wait/drain)", acc["gap_spu"]))
