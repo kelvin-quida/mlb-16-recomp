@@ -1116,6 +1116,122 @@ static bool copy_ps3_game_file(const char* dump_root, const char* rel,
     return false;
 }
 
+static bool tex_mip0_is_0xcd_poisoned(FILE* f, uint64_t tex_base, uint64_t file_size)
+{
+    if (tex_base + 0x40180ull > file_size) return false;
+    if (_fseeki64(f, (int64_t)tex_base, SEEK_SET) != 0) return false;
+    uint8_t magic[8] = {};
+    if (fread(magic, 1, sizeof(magic), f) != sizeof(magic)) return false;
+    if (memcmp(magic, "0FFI00XT", 8) != 0) return false;
+
+    static const uint8_t kPoisonBlock[8] = { 0x79, 0xCE, 0x79, 0xCE, 0x00, 0x00, 0x00, 0x00 };
+    static const uint64_t kOffsets[2] = { 0x180ull, 0x20180ull };
+    uint8_t buf[4096];
+    for (uint64_t rel : kOffsets) {
+        if (_fseeki64(f, (int64_t)(tex_base + rel), SEEK_SET) != 0) return false;
+        if (fread(buf, 1, sizeof(buf), f) != sizeof(buf)) return false;
+        for (size_t off = 0; off < sizeof(buf); off += sizeof(kPoisonBlock)) {
+            if (memcmp(buf + off, kPoisonBlock, sizeof(kPoisonBlock)) != 0)
+                return false;
+        }
+    }
+    return true;
+}
+
+/* Pre-0.6.0 builds did not read back dynamically allocated MAIN-RAM bake
+ * targets, so SPU DXT1 compression persisted 0xCDCDCDCD as solid off-white
+ * (79ce79ce00000000) in HeadFaceCacheFile. Detect and remove stale caches so
+ * the game re-bakes clean faces on the next match. */
+static void invalidate_stale_head_face_cache(const char* gd_usrdir)
+{
+    char cache_path[1024];
+    snprintf(cache_path, sizeof(cache_path), "%s/HeadFaceCacheFile", gd_usrdir);
+
+    FILE* f = fopen(cache_path, "rb");
+    if (!f) return;
+
+    if (_fseeki64(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return;
+    }
+    const int64_t fsz = _ftelli64(f);
+    if (fsz < 0x30 || _fseeki64(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return;
+    }
+    const uint64_t file_size = (uint64_t)fsz;
+
+    uint8_t hdr[0x30] = {};
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
+        fclose(f);
+        return;
+    }
+
+    auto be16 = [](const uint8_t* p) -> uint16_t {
+        return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+    };
+    auto be32 = [](const uint8_t* p) -> uint32_t {
+        return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+               ((uint32_t)p[2] << 8)  |  (uint32_t)p[3];
+    };
+
+    const uint32_t hdr_size  = be32(hdr + 0x00);
+    const uint32_t cap       = be16(hdr + 0x06);
+    const uint32_t sz_model  = be32(hdr + 0x18);
+    const uint32_t sz_color  = be32(hdr + 0x1C);
+    const uint32_t sz_norm   = be32(hdr + 0x20);
+    const uint32_t cnt_color = be32(hdr + 0x28);
+    const uint32_t cnt_norm  = be32(hdr + 0x2C);
+
+    const uint64_t slot_stride = (uint64_t)sz_model + (uint64_t)sz_color + (uint64_t)sz_norm;
+    if (hdr_size < 0x30u || hdr_size > 0x10000u ||
+        cap == 0u || cap > 4096u ||
+        sz_color < 0x40180u || sz_norm < 0x40180u ||
+        slot_stride == 0ull) {
+        fclose(f);
+        return;
+    }
+
+    bool poisoned = false;
+    const char* bad_kind = nullptr;
+    uint32_t bad_slot = 0;
+
+    const uint32_t color_limit = (cnt_color < cap) ? cnt_color : cap;
+    for (uint32_t i = 0; i < color_limit; i++) {
+        const uint64_t tex_base = (uint64_t)hdr_size + (uint64_t)i * slot_stride + sz_model;
+        if (tex_mip0_is_0xcd_poisoned(f, tex_base, file_size)) {
+            poisoned = true;
+            bad_kind = "color";
+            bad_slot = i;
+            break;
+        }
+    }
+
+    if (!poisoned) {
+        const uint32_t norm_limit = (cnt_norm < cap) ? cnt_norm : cap;
+        for (uint32_t i = 0; i < norm_limit; i++) {
+            const uint64_t tex_base = (uint64_t)hdr_size + (uint64_t)i * slot_stride + sz_model + sz_color;
+            if (tex_mip0_is_0xcd_poisoned(f, tex_base, file_size)) {
+                poisoned = true;
+                bad_kind = "normal";
+                bad_slot = i;
+                break;
+            }
+        }
+    }
+
+    fclose(f);
+
+    if (poisoned) {
+        if (DeleteFileA(cache_path)) {
+            printf("[boot] invalidated stale HeadFaceCacheFile (pre-0.6.0 %s texture in slot %u)\n",
+                   bad_kind, bad_slot);
+        } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+            fprintf(stderr, "[boot] WARNING: could not invalidate stale HeadFaceCacheFile\n");
+        }
+    }
+}
+
 /* Pre-seed MLB 16 Game Data metadata + SPECIALWAD (~10 MB) so Run 1 skips the
  * multi-minute unrendered 5/10 GB copy (leaving /dev_bdvd fallback for WADs),
  * clean up any truncated WADs from previously aborted installs, and ensure ISO
@@ -1145,6 +1261,7 @@ static void prepare_mlb16_gamedata_and_sfo(void)
     snprintf(gd_dir, sizeof(gd_dir), "%s/game/BCUS01089_R", hdd0_root);
     snprintf(gd_usrdir, sizeof(gd_usrdir), "%s/USRDIR", gd_dir);
     ensure_dir_recursive_win32(gd_usrdir);
+    invalidate_stale_head_face_cache(gd_usrdir);
 
     static const char* const kOptionalWads[] = {
         "USRDIR/MLBPS3_GD.WAD",

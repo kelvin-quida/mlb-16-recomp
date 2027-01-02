@@ -1,3 +1,21 @@
+# MLB 16 Recomp 0.6.1
+
+## Automatic fix for white faces on coaches and generated players when upgrading
+
+If you upgraded from **0.5.3** or earlier while keeping your existing `vfs` or RecompLauncher data folder, some managers, base coaches, and generated players could still appear with solid white/gray faces during games and cut-scenes because older builds saved broken face textures to `HeadFaceCacheFile`. On startup, the game now automatically detects and clears old corrupted face caches so clean faces are regenerated on your next match—no manual file deletion required, and your saves and Franchise/RTTS progress remain untouched.
+
+## Cleaner distant face shading on newly generated heads
+
+Fixed a Direct3D 12 readback gap where the smallest normal-map mip levels (`32×16` and `16×8`) of dynamically baked generated faces were not flushed before SPU compression. All 7 mip levels of newly generated faces are now synchronized and cached cleanly, improving face lighting at distant camera angles.
+
+## Windows download
+
+Download **MLB16Recomp-0.6.1-win64.zip** from the release assets. It includes the Windows x64 game executable, the standalone launcher, `Play_MLB16.bat`, `Play_MLB16_Online.bat`, the local Diamond Dynasty server (with bundled Python), `recomplauncher.json`, and the setup guide.
+
+Runtime: `ps3recomp @ dda82fe3`.
+
+---
+
 # MLB 16 Recomp 0.6.0
 
 ## Play Diamond Dynasty solo with the built-in local server

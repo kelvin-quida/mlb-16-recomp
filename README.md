@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kelvin-quida/mlb-16-recomp/releases/tag/0.6.0"><img src="https://img.shields.io/badge/Release-0.6.0-blue" alt="Release 0.6.0" /></a>
+  <a href="https://github.com/kelvin-quida/mlb-16-recomp/releases/tag/0.6.1"><img src="https://img.shields.io/badge/Release-0.6.1-blue" alt="Release 0.6.1" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Method-Static%20Recomp-informational" alt="Static recompilation" />
   <img src="https://img.shields.io/badge/Graphics-Direct3D%2012-blueviolet" alt="Direct3D 12" />
@@ -47,7 +47,7 @@
 
 ## Project Status
 
-**Current release · [0.6.0](RELEASE_NOTES.md)**
+**Current release · [0.6.1](RELEASE_NOTES.md)**
 
 | Area | Status | Summary |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ The hardware tiers are estimates. Actual performance varies by stadium, graphics
 
 ## Installation & Quick Start
 
-1. Download **`MLB16Recomp-0.6.0-win64.zip`** from [GitHub Releases](https://github.com/kelvin-quida/mlb-16-recomp/releases).
+1. Download **`MLB16Recomp-0.6.1-win64.zip`** from [GitHub Releases](https://github.com/kelvin-quida/mlb-16-recomp/releases).
 2. Extract the entire archive to a writable folder. Keep `gamedata\`, `vfs\`, and (when included) `server\` next to **`MLB16Recomp.exe`** and **`MLB16Launcher.exe`**.
 3. Prepare your US base-disc copy of **`BCUS01089`** (version **`01.00`**) and its decrypted **`EBOOT.ELF`**:
    - **ISO image (`.iso`):** if encrypted, place a `.dkey` file containing the 32 hexadecimal digits alongside the ISO with the same base name, or set `PS3_ISO_DKEY`.
@@ -221,7 +221,7 @@ To build the standalone launcher, test the local Diamond Dynasty server, and ass
 cmake -S launcher -B build_launcher -G Ninja -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release
 cmake --build build_launcher
 python -B -m unittest discover -s server -p "test_*.py" -v
-.\tools\package_release.ps1 -Version 0.6.0
+.\tools\package_release.ps1 -Version 0.6.1
 ~~~
 
 ### Repository layout
