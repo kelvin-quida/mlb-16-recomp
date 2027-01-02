@@ -116,6 +116,29 @@
       ]
     },
     {
+      "id": "msaa",
+      "label": "MSAA (3D Scene)",
+      "group": "Graphics",
+      "in": "args",
+      "help": "Multisample anti-aliasing for smoother 3D player models and stadium lines.",
+      "choices": [
+        { "label": "4x (Default)", "args": [] },
+        { "label": "2x", "args": ["--msaa=2"] },
+        { "label": "Off", "args": ["--msaa=0"] }
+      ]
+    },
+    {
+      "id": "smaa",
+      "label": "SMAA Anti-Aliasing",
+      "group": "Graphics",
+      "in": "args",
+      "help": "Post-processing edge smoothing on top of the 3D scene.",
+      "choices": [
+        { "label": "On (Default)", "args": [] },
+        { "label": "Off", "args": ["--aa=off"] }
+      ]
+    },
+    {
       "id": "edge_hle",
       "label": "Native Edge Geometry (AVX2)",
       "group": "Advanced",

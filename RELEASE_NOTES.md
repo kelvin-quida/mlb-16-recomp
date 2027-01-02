@@ -1,3 +1,33 @@
+# MLB 16 Recomp 0.6.0
+
+## Play Diamond Dynasty solo with the built-in local server
+
+**Diamond Dynasty** is now playable offline against a built-in local server that runs right on your PC. You can explore Conquest (with all 30 MLB strongholds and Steal Fans), Battle Royale (25-round draft and milestone rewards), Show Shop, Card Collection & Quick Sell, all 6 Captains & Ticket Counter, Missions, Play vs CPU, Extra Innings, Custom Uniforms and Logos, Statistics, Game History, and an offline Marketplace. On startup, the server automatically extracts the 2016 live rosters (1,278 players), 55 Legends, and 136 equipment items from your own disc copy. It starts automatically with `MLB16Launcher.exe`, RecompLauncher, or `Play_MLB16_Online.bat`, and ships with a bundled Python runtime—no separate Python installation required.
+
+## Cleaner, smoother graphics with MSAA and SMAA anti-aliasing
+
+Edges on player models, jerseys, and stadium lines look noticeably cleaner with **4× MSAA** and **SMAA** post-processing anti-aliasing enabled by default. You can adjust both options (MSAA `Off`/`2x`/`4x` and SMAA `On`/`Off`) in `MLB16Launcher.exe`, RecompLauncher, `Play_MLB16.bat`, or via the command line (`--msaa` and `--aa`).
+
+## Native Windows save manager
+
+Added a built-in Windows save-data dialog for loading, saving, creating, and managing Franchise, Road to the Show, Season, and roster save slots, complete with full PS3 save metadata support.
+
+## Road to the Show (RTTS) fixes for Dynamic Difficulty and equipment
+
+Fixed a bug where batting **Dynamic Difficulty** stopped advancing in RTTS and Player Lock because the game checked the next teammate in the batting order instead of your player. All RTTS equipment items are also unlocked reliably when playing offline.
+
+## Fixed umpire faces and sharper distant stadium details
+
+Fixed missing or broken umpire faces on models 16–19. The port also disables 720p subpixel culling by default so small, distant stadium details remain visible at higher resolutions, alongside background shader and SPU frame-pacing improvements.
+
+## Windows download
+
+Download **MLB16Recomp-0.6.0-win64.zip** from the release assets. It includes the Windows x64 game executable, the standalone launcher, `Play_MLB16.bat`, `Play_MLB16_Online.bat`, the local Diamond Dynasty server (with bundled Python), `recomplauncher.json`, and the setup guide.
+
+Runtime: `ps3recomp @ 922c6400`.
+
+---
+
 # MLB 16 Recomp 0.5.3
 
 ## Play directly from extracted game folders without the huge install

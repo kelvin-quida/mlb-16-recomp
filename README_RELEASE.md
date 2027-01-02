@@ -25,8 +25,8 @@ No game files are included. You need your own copy of the US base disc (`BCUS010
 
 1. Run **`MLB16Launcher.exe`**.
 2. Select your `.iso` file or extracted game folder, and your decrypted `EBOOT.ELF` if needed.
-3. Adjust resolution, window mode, VSync / Unlock FPS, and anisotropic filtering.
-4. Click Launch.
+3. Adjust resolution, window mode, VSync / Unlock FPS, anisotropic filtering, MSAA, and SMAA.
+4. Click **PLAY**. The launcher starts the local Diamond Dynasty server automatically when available.
 
 ### Option 2: RecompLauncher
 
@@ -36,7 +36,9 @@ This ZIP includes `recomplauncher.json` for [RecompLauncher](https://recomplaunc
 2. In **Setup**, select your US base-game ISO (`BCUS01089`, `01.00`) and decrypted `EBOOT.ELF` (or an extracted folder containing `PS3_GAME/USRDIR/EBOOT.ELF`).
 3. Launch the game from its page. RecompLauncher manages per-game saves, trophies, and cache clearing.
 
-### Option 3: Command Line (`MLB16Recomp.exe`)
+### Option 3: Batch Scripts & Command Line (`MLB16Recomp.exe`)
+
+For a quick menu-driven launch, run **`Play_MLB16.bat`** (standard) or **`Play_MLB16_Online.bat`** (starts the local Diamond Dynasty server and passes `--online`).
 
 ```powershell
 .\MLB16Recomp.exe --eboot .\EBOOT.elf --game "C:\Games\MLB The Show 16 (USA).iso" --data .\gamedata --windowed
@@ -51,7 +53,10 @@ Useful flags:
 | `--vsync=on\|off` | Toggle vertical sync (use with `--flip-pacing=adaptive` to stay capped at 60 FPS) |
 | `--unlock-fps` | Disable VSync and remove the 60 FPS limiter in gameplay (menus stay at 60 FPS) |
 | `--aniso=0\|2\|4\|8\|16` | Anisotropic filtering level (default: `8`) |
+| `--msaa=off\|2\|4` | 3D scene multisample anti-aliasing (default: `4`) |
+| `--aa=smaa\|off` | Post-processing SMAA anti-aliasing (default: `smaa`) |
 | `--edge-hle=on\|off` | Native Edge geometry path (default: `on`; turn off to troubleshoot glitches) |
+| `--online` / `--offline` | Enable or disable the local Diamond Dynasty server bridge |
 
 Environment variables:
 
@@ -63,6 +68,7 @@ Environment variables:
 
 - `gamedata/` — saves (`dev_hdd0/home/00000001/savedata`) and trophies (`trophies/`).
 - `vfs/` — virtual PS3 filesystem (`dev_hdd0`, `dev_hdd1` cache, `game`).
+- `server/` — local Diamond Dynasty server with a bundled Python runtime (no separate Python install needed).
 
 ## Controllers
 
