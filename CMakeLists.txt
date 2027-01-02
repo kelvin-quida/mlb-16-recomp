@@ -38,6 +38,10 @@ endforeach()
 file(GLOB PPU_SOURCES CONFIGURE_DEPENDS "${RECOMP_DIR}/*.c" "${RECOMP_DIR}/*.cpp")
 # Apply the 01.00 umpire fix to a build-local copy, preserving the lifter output.
 include(cmake/UmpireFaces.cmake)
+# Apply the 01.00 RTTS batting Dynamic Difficulty fix to a build-local copy.
+include(cmake/DynamicDifficulty.cmake)
+# Unlock all RTTS equipment items in build-local copies, preserving the lifter output.
+include(cmake/RttsEquipment.cmake)
 include("${SPU_DIR}/sources.cmake")
 file(GLOB SPU_JOB_SOURCES CONFIGURE_DEPENDS "${SPU_DIR}/jobs/jobmod_*/spu_recomp.c")
 list(APPEND SPU_GENERATED_SOURCES
@@ -59,6 +63,7 @@ set(MLB16_HOST_HOT_SOURCES
     iso_vfs.c
     stubs.cpp
     port_extension.cpp
+    src/savedata_picker_win32.cpp
     ${ONLINE_HLE_SOURCES}
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
@@ -120,6 +125,7 @@ add_executable(MLB16Recomp
     iso_vfs.c
     stubs.cpp
     port_extension.cpp
+    src/savedata_picker_win32.cpp
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp"
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_fs.cpp"
@@ -139,9 +145,10 @@ target_include_directories(MLB16Recomp PRIVATE
     "${PS3RECOMP_DIR}/runtime/syscalls"
     "${PS3RECOMP_DIR}/runtime/platform"
     "${PS3RECOMP_DIR}/libs/input"
+    "${PS3RECOMP_DIR}/libs/system"
     "${PS3RECOMP_DIR}/libs/video")
 target_compile_options(MLB16Recomp PRIVATE /clang:-fwrapv /clang:-fno-strict-aliasing)
 if(MLB16_PROFILE_SYMBOLS)
     target_link_options(MLB16Recomp PRIVATE /DEBUG /MAP:MLB16Recomp.map)
 endif()
-target_link_libraries(MLB16Recomp PRIVATE ps3recomp_runtime bcrypt comdlg32 dbghelp gdi32 ole32 shell32 user32 winmm ws2_32)
+target_link_libraries(MLB16Recomp PRIVATE ps3recomp_runtime bcrypt comdlg32 dbghelp dwmapi gdi32 gdiplus ole32 shell32 user32 winmm ws2_32)

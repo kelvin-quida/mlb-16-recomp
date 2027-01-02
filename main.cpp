@@ -41,6 +41,8 @@
 #include "port_extension.h"   /* optional build extensions (PORT_EXTENSIONS) */
 #include "iso_vfs.h"
 #include "cellPad.h"
+#include "cellSaveData.h"
+#include "src/savedata_picker_win32.h"
 
 #ifdef _WIN32
 #include <commdlg.h>
@@ -1298,6 +1300,18 @@ int main(int argc, char** argv)
                 snprintf(ab, sizeof(ab), "%d", an);
                 _putenv_s("PS3RECOMP_ANISO", ab);
             }
+        } else if ((v = parse_cli_flag_val(argc, argv, i, "--msaa")) != nullptr) {
+            if (_stricmp(v, "off") == 0 || strcmp(v, "0") == 0 || strcmp(v, "1") == 0)
+                _putenv_s("PS3RECOMP_MSAA", "0");
+            else if (strcmp(v, "2") == 0 || _stricmp(v, "2x") == 0)
+                _putenv_s("PS3RECOMP_MSAA", "2");
+            else if (strcmp(v, "4") == 0 || _stricmp(v, "4x") == 0)
+                _putenv_s("PS3RECOMP_MSAA", "4");
+        } else if ((v = parse_cli_flag_val(argc, argv, i, "--aa")) != nullptr) {
+            if (_stricmp(v, "off") == 0 || strcmp(v, "0") == 0)
+                _putenv_s("PS3_AA", "off");
+            else if (_stricmp(v, "smaa") == 0)
+                _putenv_s("PS3_AA", "smaa");
         } else if ((v = parse_cli_flag_val(argc, argv, i, "--edge-hle")) != nullptr) {
             if (_stricmp(v, "off") == 0 || strcmp(v, "0") == 0)
                 _putenv_s("EDGE_HLE", "0");
@@ -1346,6 +1360,12 @@ int main(int argc, char** argv)
         if (!getenv("PS3_GAMEDATA_ROOT")) _putenv_s("PS3_GAMEDATA_ROOT", gd);
         if (!getenv("PS3_HDD0_ROOT"))     _putenv_s("PS3_HDD0_ROOT", h0);
         if (!getenv("PS3_HDD1_ROOT"))     _putenv_s("PS3_HDD1_ROOT", h1);
+    }
+
+    {
+        const char* headless = getenv("PS3_SAVEDATA_HEADLESS");
+        if (!headless || strcmp(headless, "1") != 0)
+            cellSaveData_set_picker_callback(mlb16_savedata_picker_win32);
     }
 
     if (cli_game_set) {
@@ -1413,6 +1433,8 @@ int main(int argc, char** argv)
     if (!getenv("PS3RECOMP_SPU_LIVE_HOLDERS")) _putenv_s("PS3RECOMP_SPU_LIVE_HOLDERS", "1");
     if (!getenv("SPU_MFC_LOOKUP_CACHE")) _putenv_s("SPU_MFC_LOOKUP_CACHE", "1");
     if (!getenv("PS3RECOMP_PPU_RESV_OPEN_COUNT")) _putenv_s("PS3RECOMP_PPU_RESV_OPEN_COUNT", "1");
+    if (!getenv("PS3RECOMP_MSAA")) _putenv_s("PS3RECOMP_MSAA", "4");
+    if (!getenv("PS3_AA"))         _putenv_s("PS3_AA", "smaa");
 #endif
 
     printf("=== MLB The Show 16 (ps3recomp) ===\n");

@@ -39,6 +39,12 @@ set "DOF_LABEL=Off (padrao, mais nitido)"
 set "STATS_MODE=0"
 set "STATS_LABEL=Off"
 
+set "MSAA_MODE=4x"
+set "MSAA_ARG=4"
+
+set "SMAA_MODE=on"
+set "SMAA_ARG=smaa"
+
 :MENU
 cls
 echo ============================================================
@@ -54,6 +60,8 @@ echo   [4] Filtro Aniso      : %ANISO_MODE%x
 echo   [5] Native Edge HLE   : %EDGE_MODE%
 echo   [6] Depth of Field    : %DOF_LABEL%
 echo   [7] Edge HLE Stats    : %STATS_LABEL%
+echo   [8] MSAA (cena 3D)    : %MSAA_MODE%
+echo   [9] SMAA (pos-proc)   : %SMAA_MODE%
 echo ------------------------------------------------------------
 echo   [Enter] Iniciar jogo
 echo   [Q]     Sair
@@ -70,6 +78,8 @@ if "%OPT%"=="4" goto CYCLE_ANISO
 if "%OPT%"=="5" goto CYCLE_EDGE
 if "%OPT%"=="6" goto CYCLE_DOF
 if "%OPT%"=="7" goto CYCLE_STATS
+if "%OPT%"=="8" goto CYCLE_MSAA
+if "%OPT%"=="9" goto CYCLE_SMAA
 goto MENU
 
 :CYCLE_FPS
@@ -151,8 +161,31 @@ if "%STATS_MODE%"=="0" (
 )
 goto MENU
 
+:CYCLE_MSAA
+if "%MSAA_MODE%"=="off" (
+    set "MSAA_MODE=2x"
+    set "MSAA_ARG=2"
+) else if "%MSAA_MODE%"=="2x" (
+    set "MSAA_MODE=4x"
+    set "MSAA_ARG=4"
+) else (
+    set "MSAA_MODE=off"
+    set "MSAA_ARG=0"
+)
+goto MENU
+
+:CYCLE_SMAA
+if "%SMAA_MODE%"=="on" (
+    set "SMAA_MODE=off"
+    set "SMAA_ARG=off"
+) else (
+    set "SMAA_MODE=on"
+    set "SMAA_ARG=smaa"
+)
+goto MENU
+
 :LAUNCH
-set "ARGS=--%WIN_MODE% --resolution=%RES_MODE% --aniso=%ANISO_MODE% --edge-hle=%EDGE_MODE%"
+set "ARGS=--%WIN_MODE% --resolution=%RES_MODE% --aniso=%ANISO_MODE% --edge-hle=%EDGE_MODE% --msaa=%MSAA_ARG% --aa=%SMAA_ARG%"
 
 if "%FPS_MODE%"=="unlocked" (
     set "ARGS=%ARGS% --unlock-fps"

@@ -115,6 +115,36 @@ def install_edge_hook(jobs: Path):
         # Back edges still target the original label, including interrupt polls.
         prefix = "#ifdef MLB16_SPU_E92C\n        if (!ctx->int_enable) mlb16_edge_fill_prefix(ctx);\n#endif\n"
         code = code.replace(label, prefix + label)
+    helpers = '#include "../../runtime/spu/spu_helpers.h"\n'
+    subpixel_helper = (
+        "#include <stdlib.h>\n"
+        "static inline int mlb16_edge_spu_subpixel_cull(void) {\n"
+        "        static int enabled = -1;\n"
+        "        if (enabled < 0) {\n"
+        '                const char* e = getenv("EDGE_SUBPIXEL_CULL");\n'
+        "                enabled = (e && e[0] == '1') ? 1 : 0;\n"
+        "        }\n"
+        "        return enabled;\n"
+        "}\n"
+    )
+    if subpixel_helper not in code:
+        old_nomsaa = "        ctx->gpr[28] = spu_and(ctx->gpr[84], ctx->gpr[27]);\n"
+        new_nomsaa = (
+            "        ctx->gpr[28] = mlb16_edge_spu_subpixel_cull() "
+            "? spu_and(ctx->gpr[84], ctx->gpr[27]) : spu_fsmbi(0xFFFF);\n"
+        )
+        old_msaa4 = "        ctx->gpr[81] = spu_cgt(ctx->gpr[71], ctx->gpr[63]);\n"
+        new_msaa4 = (
+            "        ctx->gpr[81] = mlb16_edge_spu_subpixel_cull() "
+            "? spu_cgt(ctx->gpr[71], ctx->gpr[63]) : spu_il(0);\n"
+        )
+        if code.count(helpers) != 1:
+            raise ValueError(f"Expected one spu_helpers include in {source}")
+        if code.count(old_nomsaa) != 2 or code.count(old_msaa4) != 2:
+            raise ValueError(f"Unexpected Edge subpixel cull layout in {source}")
+        code = code.replace(helpers, helpers + subpixel_helper, 1)
+        code = code.replace(old_nomsaa, new_nomsaa)
+        code = code.replace(old_msaa4, new_msaa4)
     if code != original:
         source.write_text(code, encoding="utf-8")
 

@@ -90,7 +90,9 @@ enum HitId {
     ID_RES0,                     // ..ID_RES0+4
     ID_OUTRES0 = ID_RES0 + 8,    // ..ID_OUTRES0+4
     ID_ANISO0 = ID_OUTRES0 + 8,  // ..ID_ANISO0+4
-    ID_LAUNCH = ID_ANISO0 + 8,
+    ID_MSAA0 = ID_ANISO0 + 8,    // ..ID_MSAA0+2
+    ID_SMAA = ID_MSAA0 + 4,
+    ID_LAUNCH,
     ID_LOG,
     ID_TAB_PLAY,
     ID_TAB_SET,
@@ -99,6 +101,8 @@ enum HitId {
 };
 static const int kAniso[5] = {0, 2, 4, 8, 16};
 static const wchar_t* kAnisoLabel[5] = {L"Off", L"2x", L"4x", L"8x", L"16x"};
+static const int kMsaa[3] = {0, 2, 4};
+static const wchar_t* kMsaaLabel[3] = {L"Off", L"2x", L"4x"};
 static const int kResW[5] = {1280, 1600, 1920, 2560, 3840};
 static const int kResH[5] = {720, 900, 1080, 1440, 2160};
 static const wchar_t* kResLabel[5] = {L"720p", L"900p", L"1080p", L"1440p", L"4K"};
@@ -119,6 +123,8 @@ struct State {
     int resIdx = 0;    // 1280x720 (internal render resolution)
     int outResIdx = 0; // 1280x720 (output window resolution)
     int anisoIdx = 3;  // 8x, the runtime's own default
+    int msaaIdx = 2;   // 4x hardware MSAA on RSX-antialiased surfaces
+    bool smaa = true;  // SMAA 1x post-processing pass
 
     // derived by validate()
     std::wstring runtimeExe;
@@ -532,6 +538,11 @@ static void LoadSettings() {
     g.anisoIdx = 3;
     for (int i = 0; i < 5; i++)
         if (kAniso[i] == a) g.anisoIdx = i;
+    int m = _wtoi(IniGet(L"msaa", L"4").c_str());
+    g.msaaIdx = 2;
+    for (int i = 0; i < 3; i++)
+        if (kMsaa[i] == m) g.msaaIdx = i;
+    g.smaa = IniGet(L"smaa", L"1") != L"0";
 }
 static void SaveSettings() {
     IniSet(L"source", g.source);
@@ -542,6 +553,8 @@ static void SaveSettings() {
     IniSet(L"resolution", std::to_wstring(kResW[g.resIdx]) + L"x" + std::to_wstring(kResH[g.resIdx]));
     IniSet(L"output_resolution", std::to_wstring(kResW[g.outResIdx]) + L"x" + std::to_wstring(kResH[g.outResIdx]));
     IniSet(L"anisotropy", std::to_wstring(kAniso[g.anisoIdx]));
+    IniSet(L"msaa", std::to_wstring(kMsaa[g.msaaIdx]));
+    IniSet(L"smaa", g.smaa ? L"1" : L"0");
 }
 
 // ---------------------------------------------------------------------------
@@ -947,6 +960,8 @@ static void Launch() {
         else setv(L"D3D12_VSYNC", L"0");
     }
     setv(L"PS3RECOMP_ANISO", std::to_wstring(kAniso[g.anisoIdx]));
+    setv(L"PS3RECOMP_MSAA", std::to_wstring(kMsaa[g.msaaIdx]));
+    setv(L"PS3_AA", g.smaa ? L"smaa" : L"off");
     setv(L"PS3RECOMP_RENDER_WIDTH", std::to_wstring(kResW[g.resIdx]));
     setv(L"PS3_WINDOW_WIDTH", std::to_wstring(kResW[g.outResIdx]));
     setv(L"PS3_WINDOW_HEIGHT", std::to_wstring(kResH[g.outResIdx]));
@@ -976,6 +991,8 @@ static void Launch() {
     std::wstring gameArg = g.isIso ? Absolute(g.source) : Absolute(g.dumpRoot);
     std::wstring cmd = QuoteArg(g.runtimeExe) + L" --game " + QuoteArg(gameArg) + L" --eboot " + QuoteArg(g.elf);
     if (g.unlockFps) cmd += L" --unlock-fps";
+    cmd += L" --msaa=" + std::to_wstring(kMsaa[g.msaaIdx]);
+    cmd += g.smaa ? L" --aa=smaa" : L" --aa=off";
     if (onlineReady) cmd += L" --online --server-port=" + std::to_wstring(kDefaultServerPort);
     std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
     cmdBuf.push_back(0);
@@ -1285,12 +1302,14 @@ static void PaintPlay(Graphics& gr, int pw, int ph) {
                                       ? std::wstring(kResDesc[g.resIdx])
                                       : L"Render " + std::wstring(kResLabel[g.resIdx]) + L" \u2192 Output " +
                                             kResLabel[g.outResIdx]);
-    std::wstring sub = L"The Show \u2022 " + std::wstring(kTitleId) + L" \u2022 Direct3D 12 \u2022 " +
+    std::wstring sub = L"The Show \u2022 " + std::wstring(kTitleId) + L" \u2022 D3D12 \u2022 " +
                        resText + L" \u2022 VSync " +
                        ((g.vsync && !g.unlockFps) ? L"On" : L"Off") +
-                       (g.unlockFps ? L" \u2022 Unlocked FPS" : L"") +
-                       L" \u2022 Anisotropic " + kAnisoLabel[g.anisoIdx];
-    Text(gr, sub, RectF(m, kH - 80, 620, 20), 12.5f, cMuted);
+                       (g.unlockFps ? L" \u2022 Unlocked" : L"") +
+                       L" \u2022 Aniso " + kAnisoLabel[g.anisoIdx] +
+                       (g.msaaIdx > 0 ? (L" \u2022 MSAA " + std::wstring(kMsaaLabel[g.msaaIdx])) : L"") +
+                       (g.smaa ? L" \u2022 SMAA" : L"");
+    Text(gr, sub, RectF(m, kH - 80, 680, 20), 12.5f, cMuted);
 
     Level lv = g.ready ? L_OK : L_FAIL;
     std::wstring st = g.ready ? L"Ready to play \u2014 installation verified." : FirstProblem();
@@ -1367,7 +1386,7 @@ static void PaintSettings(Graphics& gr) {
     }
 
     // Graphics
-    RectF c3(rx, top, rw, 282);
+    RectF c3(rx, top, rw, 358);
     Card(gr, c3, L"GRAPHICS");
     Text(gr, L"Direct3D 12", RectF(rx + 18, c3.Y + 12, rw - 36, 20), 12, cMuted, false, StringAlignmentFar);
     float gy = c3.Y + 40;
@@ -1425,6 +1444,23 @@ static void PaintSettings(Graphics& gr) {
             AddHit(r, ID_ANISO0 + i);
         }
     }
+    gy += 38;
+    Text(gr, L"MSAA (3D scene)", RectF(rx + 18, gy + 4, 160, 20), 13, cText);
+    {
+        float sw = 44, gap = 4, total = 3 * sw + 2 * gap;
+        float x = rx + rw - 18 - total;
+        for (int i = 0; i < 3; i++) {
+            RectF r(x + i * (sw + gap), gy, sw, 28);
+            bool sel = g.msaaIdx == i;
+            bool hot = g.hover == ID_MSAA0 + i;
+            FillRR(gr, r, 7, sel ? cAccent : hot ? cBtnHi : cBtn);
+            StrokeRR(gr, r, 7, sel ? cAccentHi : cBorder);
+            Text(gr, kMsaaLabel[i], r, 12, cText, sel, StringAlignmentCenter, false, false, StringAlignmentCenter);
+            AddHit(r, ID_MSAA0 + i);
+        }
+    }
+    gy += 38;
+    Toggle(gr, RectF(rx + 18, gy, rw - 36, 36), L"SMAA", L"Post-processing edge smoothing", g.smaa, ID_SMAA);
 
     // About / build
     RectF c4(rx, c3.GetBottom() + 12, rw, 128);
@@ -1534,6 +1570,10 @@ static void OnClick(int id) {
             g.fullscreen = !g.fullscreen;
             SaveSettings();
             break;
+        case ID_SMAA:
+            g.smaa = !g.smaa;
+            SaveSettings();
+            break;
         case ID_TAB_PLAY:
         case ID_TAB_SET:
             g.tab = id - ID_TAB_PLAY;
@@ -1559,6 +1599,9 @@ static void OnClick(int id) {
                 SaveSettings();
             } else if (id >= ID_ANISO0 && id < ID_ANISO0 + 5) {
                 g.anisoIdx = id - ID_ANISO0;
+                SaveSettings();
+            } else if (id >= ID_MSAA0 && id < ID_MSAA0 + 3) {
+                g.msaaIdx = id - ID_MSAA0;
                 SaveSettings();
             }
     }
